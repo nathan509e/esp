@@ -3344,19 +3344,125 @@ UserInputService.InputEnded:Connect(
 )
 
 --------------------------------------------------
--- ABAS DO HUD: JOGADORES / DINOS
+-- INTERFACE PRINCIPAL: SIDEBAR + ABAS SUPERIORES (tema azul/violeta)
 --------------------------------------------------
+main.Size = UDim2.fromOffset(760, 760)
+main.Position = UDim2.new(0.5, -380, 0.5, -380)
+main.BackgroundColor3 = PALETTE.navy0
+main.ClipsDescendants = true
 
--- Aumenta um pouco o painel para dar espaço às abas e evita sobreposição.
-main.Size = UDim2.fromOffset(370, 740)
-main.Position = UDim2.new(0.5, -185, 0.5, -370)
+local sidebar = Instance.new("Frame")
+sidebar.Name = "NavigationSidebar"
+sidebar.Size = UDim2.new(0, 142, 1, 0)
+sidebar.BackgroundColor3 = PALETTE.violet0
+sidebar.BorderSizePixel = 0
+sidebar.Parent = main
+
+local sidebarLine = Instance.new("Frame")
+sidebarLine.Size = UDim2.new(0, 1, 1, 0)
+sidebarLine.Position = UDim2.new(1, -1, 0, 0)
+sidebarLine.BackgroundColor3 = PALETTE.violet3
+sidebarLine.BackgroundTransparency = 0.35
+sidebarLine.BorderSizePixel = 0
+sidebarLine.Parent = sidebar
+
+local brand = Instance.new("TextLabel")
+brand.BackgroundTransparency = 1
+brand.Position = UDim2.fromOffset(17, 17)
+brand.Size = UDim2.new(1, -30, 0, 34)
+brand.Font = Enum.Font.GothamBlack
+brand.Text = "ARK HUB"
+brand.TextColor3 = PALETTE.blue2
+brand.TextSize = 21
+brand.TextXAlignment = Enum.TextXAlignment.Left
+brand.Parent = sidebar
+
+local brandSub = Instance.new("TextLabel")
+brandSub.BackgroundTransparency = 1
+brandSub.Position = UDim2.fromOffset(18, 48)
+brandSub.Size = UDim2.new(1, -28, 0, 18)
+brandSub.Font = Enum.Font.Gotham
+brandSub.Text = "PRIMAL EDITION"
+brandSub.TextColor3 = PALETTE.violet4
+brandSub.TextSize = 9
+brandSub.TextXAlignment = Enum.TextXAlignment.Left
+brandSub.Parent = sidebar
+
+local navCaption = Instance.new("TextLabel")
+navCaption.BackgroundTransparency = 1
+navCaption.Position = UDim2.fromOffset(17, 100)
+navCaption.Size = UDim2.new(1, -25, 0, 18)
+navCaption.Font = Enum.Font.GothamBold
+navCaption.Text = "CATEGORIAS"
+navCaption.TextColor3 = PALETTE.blue2
+navCaption.TextTransparency = 0.25
+navCaption.TextSize = 9
+navCaption.TextXAlignment = Enum.TextXAlignment.Left
+navCaption.Parent = sidebar
+
+local visualNav = Instance.new("Frame")
+visualNav.Name = "VisualsSelected"
+visualNav.Position = UDim2.fromOffset(8, 126)
+visualNav.Size = UDim2.new(1, -16, 0, 36)
+visualNav.BackgroundColor3 = PALETTE.violet2
+visualNav.BorderSizePixel = 0
+visualNav.Parent = sidebar
+local visualNavCorner = Instance.new("UICorner")
+visualNavCorner.CornerRadius = UDim.new(0, 7)
+visualNavCorner.Parent = visualNav
+local visualNavText = Instance.new("TextLabel")
+visualNavText.BackgroundTransparency = 1
+visualNavText.Position = UDim2.fromOffset(12, 0)
+visualNavText.Size = UDim2.new(1, -18, 1, 0)
+visualNavText.Font = Enum.Font.GothamBold
+visualNavText.Text = "◉   VISUALS"
+visualNavText.TextColor3 = Color3.new(1, 1, 1)
+visualNavText.TextSize = 12
+visualNavText.TextXAlignment = Enum.TextXAlignment.Left
+visualNavText.Parent = visualNav
+
+local sidebarFooter = Instance.new("TextLabel")
+sidebarFooter.BackgroundTransparency = 1
+sidebarFooter.Position = UDim2.new(0, 16, 1, -42)
+sidebarFooter.Size = UDim2.new(1, -28, 0, 28)
+sidebarFooter.Font = Enum.Font.Gotham
+sidebarFooter.Text = "ARK HUB  •  1.0"
+sidebarFooter.TextColor3 = PALETTE.blue2
+sidebarFooter.TextTransparency = 0.3
+sidebarFooter.TextSize = 9
+sidebarFooter.TextXAlignment = Enum.TextXAlignment.Left
+sidebarFooter.Parent = sidebar
+
+local topbar = Instance.new("Frame")
+topbar.Name = "TopNavigation"
+topbar.Position = UDim2.fromOffset(142, 0)
+topbar.Size = UDim2.new(1, -142, 0, 56)
+topbar.BackgroundColor3 = PALETTE.navy1
+topbar.BorderSizePixel = 0
+topbar.Parent = main
+
+local topDivider = Instance.new("Frame")
+topDivider.Position = UDim2.new(0, 0, 1, -1)
+topDivider.Size = UDim2.new(1, 0, 0, 1)
+topDivider.BackgroundColor3 = PALETTE.violet3
+topDivider.BackgroundTransparency = 0.45
+topDivider.BorderSizePixel = 0
+topDivider.Parent = topbar
+
+local contentHost = Instance.new("Frame")
+contentHost.Name = "VisualsContent"
+contentHost.Position = UDim2.fromOffset(142, 56)
+contentHost.Size = UDim2.new(1, -142, 1, -56)
+contentHost.BackgroundColor3 = PALETTE.navy0
+contentHost.BorderSizePixel = 0
+contentHost.Parent = main
 
 local playerPage = Instance.new("Frame")
 playerPage.Name = "PlayerESPPage"
 playerPage.BackgroundTransparency = 1
 playerPage.Position = UDim2.fromOffset(0, 0)
 playerPage.Size = UDim2.fromScale(1, 1)
-playerPage.Parent = main
+playerPage.Parent = contentHost
 
 local dinoPage = Instance.new("Frame")
 dinoPage.Name = "DinoESPPage"
@@ -3364,7 +3470,7 @@ dinoPage.BackgroundTransparency = 1
 dinoPage.Position = UDim2.fromOffset(0, 0)
 dinoPage.Size = UDim2.fromScale(1, 1)
 dinoPage.Visible = false
-dinoPage.Parent = main
+dinoPage.Parent = contentHost
 
 local dinoObjects = {
     [mobButton] = true,
@@ -3376,10 +3482,10 @@ local dinoObjects = {
     [dinoOptionsFrame] = true,
 }
 
-local titleObject = title
-local noclipObject = noclipButton
 for _, child in ipairs(main:GetChildren()) do
-    if child ~= playerPage and child ~= dinoPage and child ~= titleObject and child ~= noclipObject then
+    if child ~= sidebar and child ~= topbar and child ~= contentHost
+        and child ~= playerPage and child ~= dinoPage
+        and child ~= title and child ~= noclipButton then
         if dinoObjects[child] then
             child.Parent = dinoPage
         else
@@ -3392,7 +3498,46 @@ for _, child in ipairs(main:GetChildren()) do
     end
 end
 
--- Reposiciona os controles de dinossauros em uma coluna organizada.
+-- Cartões discretos para separar visualmente as áreas de configuração.
+local playerCard = Instance.new("Frame")
+playerCard.Name = "PlayerSettingsCard"
+playerCard.Position = UDim2.fromOffset(8, 10)
+playerCard.Size = UDim2.fromOffset(370, 680)
+playerCard.BackgroundColor3 = PALETTE.navy1
+playerCard.BackgroundTransparency = 0.32
+playerCard.BorderSizePixel = 0
+playerCard.ZIndex = 0
+playerCard.Parent = playerPage
+local playerCardCorner = Instance.new("UICorner")
+playerCardCorner.CornerRadius = UDim.new(0, 8)
+playerCardCorner.Parent = playerCard
+
+local dinoCard = Instance.new("Frame")
+dinoCard.Name = "DinoSettingsCard"
+dinoCard.Position = UDim2.fromOffset(8, 10)
+dinoCard.Size = UDim2.fromOffset(370, 680)
+dinoCard.BackgroundColor3 = PALETTE.navy1
+dinoCard.BackgroundTransparency = 0.32
+dinoCard.BorderSizePixel = 0
+dinoCard.ZIndex = 0
+dinoCard.Parent = dinoPage
+local dinoCardCorner = Instance.new("UICorner")
+dinoCardCorner.CornerRadius = UDim.new(0, 8)
+dinoCardCorner.Parent = dinoCard
+
+-- Título e controle de noclip passam para a barra superior.
+title.Parent = topbar
+title.Position = UDim2.fromOffset(18, 10)
+title.Size = UDim2.fromOffset(190, 36)
+title.Text = "PLAYER ESP"
+title.TextColor3 = PALETTE.blue2
+title.TextSize = 16
+
+noclipButton.Parent = topbar
+noclipButton.Position = UDim2.new(1, -94, 0, 14)
+noclipButton.Size = UDim2.fromOffset(82, 28)
+
+-- Reposiciona os controles de dinossauros na página própria.
 mobButton.Position = UDim2.fromOffset(20, 100)
 mobButton.Size = UDim2.fromOffset(150, 34)
 mobButton.TextSize = 13
@@ -3412,31 +3557,33 @@ dinoOptionsFrame.Size = UDim2.fromOffset(100, 0)
 local function makeTab(text, x)
     local button = Instance.new("TextButton")
     button.Name = text .. "Tab"
-    button.Position = UDim2.fromOffset(x, 44)
-    button.Size = UDim2.fromOffset(158, 30)
-    button.BackgroundColor3 = PALETTE.navy1
+    button.Position = UDim2.fromOffset(x, 12)
+    button.Size = UDim2.fromOffset(118, 32)
+    button.BackgroundColor3 = PALETTE.navy0
     button.BorderSizePixel = 0
     button.Font = Enum.Font.GothamBold
-    button.TextSize = 12
-    button.TextColor3 = Color3.new(1, 1, 1)
+    button.TextSize = 11
+    button.TextColor3 = PALETTE.blue2
     button.Text = text
-    button.Parent = main
+    button.Parent = topbar
     local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, 6)
+    c.CornerRadius = UDim.new(0, 7)
     c.Parent = button
     return button
 end
 
-local playersTab = makeTab("JOGADORES", 20)
-local dinosTab = makeTab("DINOS", 192)
+local playersTab = makeTab("JOGADORES", 215)
+local dinosTab = makeTab("DINOS", 343)
 
 local function selectHUDTab(which)
     local showDinos = which == "DINOS"
     playerPage.Visible = not showDinos
     dinoPage.Visible = showDinos
-    playersTab.BackgroundColor3 = showDinos and PALETTE.navy1 or PALETTE.blue1
-    dinosTab.BackgroundColor3 = showDinos and PALETTE.blue1 or PALETTE.navy1
-    title.Text = showDinos and "Dinosaur ESP" or "Player ESP"
+    playersTab.BackgroundColor3 = showDinos and PALETTE.navy0 or PALETTE.violet2
+    dinosTab.BackgroundColor3 = showDinos and PALETTE.violet2 or PALETTE.navy0
+    playersTab.TextColor3 = showDinos and PALETTE.blue2 or Color3.new(1, 1, 1)
+    dinosTab.TextColor3 = showDinos and Color3.new(1, 1, 1) or PALETTE.blue2
+    title.Text = showDinos and "DINO ESP" or "PLAYER ESP"
 end
 
 playersTab.MouseButton1Click:Connect(function() selectHUDTab("JOGADORES") end)
