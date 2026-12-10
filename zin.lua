@@ -3899,4 +3899,36 @@ task.spawn(function()
     end
 end)
 
-print("[ARK Hub] AutoArmor diagnóstico carregado. Gatilho: 20% do máximo de cada item.")
+-- Diagnóstico do elemento real sob o cursor.
+-- Pressione F8 enquanto o mouse estiver sobre uma peça reserva no inventário.
+-- Isso identifica o botão/slot que precisa ser selecionado antes de acionar E.
+local GuiService = game:GetService("GuiService")
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if input.KeyCode ~= Enum.KeyCode.F8 then
+        return
+    end
+
+    local mousePosition = UserInputService:GetMouseLocation()
+    local objects = GuiService:GetGuiObjectsAtPosition(
+        mousePosition.X,
+        mousePosition.Y
+    )
+
+    print("[ARK Hub][AutoArmor][HOVER] Objetos sob o cursor:", #objects)
+    for index, object in ipairs(objects) do
+        if object and object.Parent then
+            print(string.format(
+                "[ARK Hub][AutoArmor][HOVER] #%d | %s | Class=%s | Name=%s | Visible=%s | Active=%s",
+                index,
+                object:GetFullName(),
+                object.ClassName,
+                object.Name,
+                tostring(object.Visible),
+                tostring(object.Active)
+            ))
+        end
+    end
+end)
+
+print("[ARK Hub] AutoArmor diagnóstico carregado. Gatilho: 20% do máximo de cada item. F8 = mapear slot sob o cursor.")
