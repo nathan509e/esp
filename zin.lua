@@ -71,7 +71,9 @@ local config = {
 --------------------------------------------------
 
 local highlights = {}
-local nameTags = {}\nlocal mobHighlights = {}\nlocal mobNameTags = {}
+local nameTags = {}
+local mobHighlights = {}
+local mobNameTags = {}
 
 local noclipConnection = nil
 local originalCollision = {}
