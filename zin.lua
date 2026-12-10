@@ -431,6 +431,37 @@ local function removeMobESP(model)
     end
 end
 
+-- Muitos jogos usam rigs próprios para dinossauros, sem Humanoid.
+-- Nesses casos, reconhecemos modelos pelo nome e pela presença de peças físicas.
+local MOB_NAME_HINTS = {
+    "dino", "rex", "raptor", "trex", "t-rex", "triceratops",
+    "ptero", "sauro", "mob", "npc", "creature", "monster",
+    "enemy", "beast", "animal", "dinosaur", "carnotaurus",
+    "brontosaurus", "stego", "ankylo", "spino", "parasaur"
+}
+
+local function hasMobName(model)
+    -- Também verifica pastas/contêineres pais (ex.: Workspace.Dinosaurs.Model).
+    local current = model
+    while current and current ~= workspace do
+        local name = string.lower(current.Name)
+        for _, hint in ipairs(MOB_NAME_HINTS) do
+            if string.find(name, hint, 1, true) then
+                return true
+            end
+        end
+        current = current.Parent
+    end
+    return false
+end
+
+local function getMobAdornee(model)
+    return model:FindFirstChild("Head", true)
+        or model:FindFirstChild("HumanoidRootPart", true)
+        or model.PrimaryPart
+        or model:FindFirstChildWhichIsA("BasePart", true)
+end
+
 local function registerMob(model)
     if not config.MobESPEnabled or not model or not model:IsA("Model") then
         return
@@ -440,14 +471,15 @@ local function registerMob(model)
     end
 
     local humanoid = model:FindFirstChildWhichIsA("Humanoid", true)
-    if not humanoid or humanoid.Health <= 0 then
+    local adornee = getMobAdornee(model)
+    if not adornee then
         return
     end
 
-    local adornee = model:FindFirstChild("Head", true)
-        or model:FindFirstChild("HumanoidRootPart", true)
-        or model.PrimaryPart
-    if not adornee then
+    -- Aceita NPCs com Humanoid ou criaturas customizadas identificáveis pelo nome.
+    if humanoid then
+        if humanoid.Health <= 0 then return end
+    elseif not hasMobName(model) then
         return
     end
 
@@ -486,45 +518,62 @@ local function registerMob(model)
     mobNameTags[model] = billboard
 
     model.AncestryChanged:Connect(function(_, parent)
-        if not parent then
-            removeMobESP(model)
+        if not parent then removeMobESP(model) end
+    end)
+end
+
+-- Descoberta por eventos: evita varrer Workspace inteiro a cada poucos segundos.
+local pendingMobModels = {}
+local pendingMobSet = {}
+local mobWorkerRunning = false
+
+local function queueMobModel(model)
+    if not config.MobESPEnabled or not model or not model:IsA("Model")
+        or pendingMobSet[model] or mobHighlights[model] then
+        return
+    end
+    pendingMobSet[model] = true
+    table.insert(pendingMobModels, model)
+
+    if mobWorkerRunning then return end
+    mobWorkerRunning = true
+    task.spawn(function()
+        while #pendingMobModels > 0 do
+            for _ = 1, 20 do
+                local candidate = table.remove(pendingMobModels, 1)
+                if not candidate then break end
+                pendingMobSet[candidate] = nil
+                if config.MobESPEnabled and candidate.Parent then
+                    registerMob(candidate)
+                end
+            end
+            if #pendingMobModels > 0 then task.wait() end
+        end
+        mobWorkerRunning = false
+    end)
+end
+
+local function queueMobAncestors(instance)
+    local current = instance
+    while current and current ~= workspace do
+        if current:IsA("Model") then queueMobModel(current) end
+        current = current.Parent
+    end
+end
+
+workspace.DescendantAdded:Connect(queueMobAncestors)
+
+local function queueExistingMobs()
+    task.spawn(function()
+        local descendants = workspace:GetDescendants()
+        for index, obj in ipairs(descendants) do
+            if obj:IsA("Model") then queueMobModel(obj) end
+            if index % 150 == 0 then task.wait() end
         end
     end)
 end
 
-local mobScanAccumulator = 0
-local function scanMobs(dt)
-    mobScanAccumulator += dt
-    if mobScanAccumulator < 1.25 then
-        return
-    end
-    mobScanAccumulator = 0
-
-    if not config.MobESPEnabled then
-        for model in pairs(mobHighlights) do
-            removeMobESP(model)
-        end
-        return
-    end
-
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Model") then
-            registerMob(obj)
-        end
-    end
-
-    for model, highlight in pairs(mobHighlights) do
-        if not model.Parent or not highlight.Parent then
-            removeMobESP(model)
-        else
-            highlight.Enabled = config.ESPEnabled and config.MobESPEnabled
-            local tag = mobNameTags[model]
-            if tag then
-                tag.Enabled = config.ESPEnabled and config.MobESPEnabled and config.NameESPEnabled
-            end
-        end
-    end
-end
+queueExistingMobs()
 
 --------------------------------------------------
 -- CHARACTER VALIDATION
@@ -796,16 +845,16 @@ local main =
 
 main.Size =
 	UDim2.fromOffset(
-		370,
+		600,
 		700
 	)
 
 main.Position =
 	UDim2.new(
 		0.5,
-		-185,
+		-300,
 		0.5,
-		-250
+		-350
 	)
 
 main.BackgroundColor3 = PALETTE.navy0
@@ -832,6 +881,78 @@ mainStroke.Thickness = 1.2
 mainStroke.Transparency = 0.15
 mainStroke.Parent = main
 
+-- Navegação lateral por categorias
+local pageNames = {"ESP", "AIMBOT", "MOVEMENT", "SPECTATOR"}
+local pages = {}
+local activePage = nil
+local tabButtons = {}
+
+local sidebar = Instance.new("Frame")
+sidebar.Name = "Sidebar"
+sidebar.Position = UDim2.fromOffset(10, 52)
+sidebar.Size = UDim2.fromOffset(118, 636)
+sidebar.BackgroundColor3 = PALETTE.violet0
+sidebar.BorderSizePixel = 0
+sidebar.Parent = main
+local sidebarCorner = Instance.new("UICorner")
+sidebarCorner.CornerRadius = UDim.new(0, 8)
+sidebarCorner.Parent = sidebar
+
+local content = Instance.new("Frame")
+content.Name = "CategoryContent"
+content.Position = UDim2.fromOffset(138, 52)
+content.Size = UDim2.fromOffset(450, 636)
+content.BackgroundColor3 = PALETTE.navy1
+content.BorderSizePixel = 0
+content.Parent = main
+local contentCorner = Instance.new("UICorner")
+contentCorner.CornerRadius = UDim.new(0, 8)
+contentCorner.Parent = content
+
+for index, pageName in ipairs(pageNames) do
+    local page = Instance.new("Frame")
+    page.Name = pageName .. "Page"
+    page.Size = UDim2.fromScale(1, 1)
+    page.BackgroundTransparency = 1
+    page.Visible = false
+    page.Parent = content
+    pages[pageName] = page
+
+    local tab = Instance.new("TextButton")
+    tab.Name = pageName .. "Tab"
+    tab.Position = UDim2.fromOffset(7, 10 + (index - 1) * 48)
+    tab.Size = UDim2.fromOffset(104, 40)
+    tab.BackgroundColor3 = PALETTE.navy1
+    tab.BorderSizePixel = 0
+    tab.Text = pageName
+    tab.TextColor3 = PALETTE.blue2
+    tab.Font = Enum.Font.GothamBold
+    tab.TextSize = 11
+    tab.Parent = sidebar
+    local tabCorner = Instance.new("UICorner")
+    tabCorner.CornerRadius = UDim.new(0, 6)
+    tabCorner.Parent = tab
+    tabButtons[pageName] = tab
+end
+
+local function showPage(pageName)
+    for name, page in pairs(pages) do
+        page.Visible = name == pageName
+        tabButtons[name].BackgroundColor3 =
+            name == pageName and PALETTE.violet2 or PALETTE.navy1
+        tabButtons[name].TextColor3 =
+            name == pageName and Color3.new(1, 1, 1) or PALETTE.blue2
+    end
+    activePage = pages[pageName]
+end
+
+for _, pageName in ipairs(pageNames) do
+    tabButtons[pageName].MouseButton1Click:Connect(function()
+        showPage(pageName)
+    end)
+end
+showPage("ESP")
+
 --------------------------------------------------
 -- TITLE
 --------------------------------------------------
@@ -857,7 +978,7 @@ title.BackgroundTransparency =
 	1
 
 title.Text =
-	"Player ESP"
+	"PLAYER TOOLS"
 
 title.TextColor3 = PALETTE.blue2
 
@@ -917,7 +1038,7 @@ local function createLabel(
 		Enum.TextXAlignment.Left
 
 	object.Parent =
-		main
+		activePage
 
 	return object
 end
@@ -964,7 +1085,7 @@ local function createToggle(
 		)
 
 	button.Parent =
-		main
+		activePage
 
 	local c =
 		Instance.new("UICorner")
@@ -1094,6 +1215,8 @@ local mobButton, setMobButton = createToggle(
             for model in pairs(mobHighlights) do
                 removeMobESP(model)
             end
+        else
+            queueExistingMobs()
         end
     end
 )
@@ -1101,6 +1224,14 @@ local mobButton, setMobButton = createToggle(
 mobButton.Position = UDim2.fromOffset(284, 50)
 mobButton.Size = UDim2.fromOffset(78, 32)
 mobButton.TextSize = 11
+
+-- Distribui os controles nas respectivas categorias.
+aimButton.Parent = pages.AIMBOT
+aimButton.Position = UDim2.fromOffset(20, 50)
+aimButton.Size = UDim2.fromOffset(180, 34)
+mobButton.Position = UDim2.fromOffset(20, 96)
+espButton.Position = UDim2.fromOffset(20, 50)
+nameButton.Position = UDim2.fromOffset(196, 50)
 
 --------------------------------------------------
 -- AJUSTAR OS 3 BOTÕES NA MESMA LINHA
@@ -1136,7 +1267,7 @@ noclipButton.BorderSizePixel = 0
 noclipButton.Font = Enum.Font.GothamBold
 noclipButton.TextSize = 11
 noclipButton.TextColor3 = Color3.new(1, 1, 1)
-noclipButton.Parent = main
+noclipButton.Parent = pages.MOVEMENT
 
 local noclipCorner =
 	Instance.new("UICorner")
@@ -1218,7 +1349,7 @@ local function createHueSlider(
 		0
 
 	bar.Parent =
-		main
+		activePage
 
 	local gradient =
 		Instance.new("UIGradient")
@@ -1378,11 +1509,11 @@ end
 
 createLabel(
 	"Cor - jogador visível",
-	100
+	145
 )
 
 createHueSlider(
-	128,
+	173,
 	config.VisibleHue,
 
 	function(value)
@@ -1397,11 +1528,11 @@ createHueSlider(
 
 createLabel(
 	"Cor - atrás da parede",
-	165
+	210
 )
 
 createHueSlider(
-	193,
+	238,
 	config.HiddenHue,
 
 	function(value)
@@ -1458,7 +1589,7 @@ local function createSlider(
 		0
 
 	bar.Parent =
-		main
+		activePage
 
 	local percentage =
 		(defaultValue - minValue)
@@ -1617,7 +1748,7 @@ end
 
 createSlider(
 	"Preenchimento",
-	230,
+	280,
 	0,
 	1,
 	config.FillIntensity,
@@ -1638,6 +1769,7 @@ createSlider(
 -- FOV
 --------------------------------------------------
 
+activePage = pages.AIMBOT
 createSlider(
 	"FOV",
 	295,
@@ -1692,6 +1824,7 @@ createSlider(
 -- HINT
 --------------------------------------------------
 
+activePage = pages.ESP
 local hint =
 	createLabel(
 		"INSERT = menu | RMB = aimbot",
@@ -1719,6 +1852,8 @@ local PIP_WORLD_REFRESH = 0.75
 -- SPECTATOR UI - MESMO GUI
 --------------------------------------------------
 
+activePage = pages.SPECTATOR
+
 local spectatorSection =
 	Instance.new("TextLabel")
 
@@ -1733,7 +1868,7 @@ spectatorSection.Size =
 spectatorSection.Position =
 	UDim2.fromOffset(
 		20,
-		470
+		20
 	)
 
 spectatorSection.BackgroundTransparency = 1
@@ -1742,7 +1877,7 @@ spectatorSection.TextColor3 = PALETTE.blue2
 spectatorSection.Font = Enum.Font.GothamBold
 spectatorSection.TextSize = 13
 spectatorSection.TextXAlignment = Enum.TextXAlignment.Left
-spectatorSection.Parent = main
+spectatorSection.Parent = pages.SPECTATOR
 
 local spectatorTargetLabel =
 	Instance.new("TextLabel")
@@ -1758,7 +1893,7 @@ spectatorTargetLabel.Size =
 spectatorTargetLabel.Position =
 	UDim2.fromOffset(
 		20,
-		495
+		48
 	)
 
 spectatorTargetLabel.BackgroundTransparency = 1
@@ -1766,7 +1901,7 @@ spectatorTargetLabel.Text = "Nenhum jogador"
 spectatorTargetLabel.TextColor3 = PALETTE.violet4
 spectatorTargetLabel.Font = Enum.Font.GothamBold
 spectatorTargetLabel.TextSize = 13
-spectatorTargetLabel.Parent = main
+spectatorTargetLabel.Parent = pages.SPECTATOR
 
 local function createSpectatorButton(
 	textValue,
@@ -1798,7 +1933,7 @@ local function createSpectatorButton(
 	button.TextColor3 = Color3.new(1, 1, 1)
 	button.Font = Enum.Font.GothamBold
 	button.TextSize = 12
-	button.Parent = main
+	button.Parent = pages.SPECTATOR
 
 	local buttonCorner =
 		Instance.new("UICorner")
@@ -1816,7 +1951,7 @@ local spectatorPreviousButton =
 	createSpectatorButton(
 		"<",
 		20,
-		530,
+		90,
 		50,
 		32
 	)
@@ -1825,16 +1960,16 @@ local spectatorStartButton =
 	createSpectatorButton(
 		"SPECTATE",
 		80,
-		530,
-		200,
+		90,
+		250,
 		32
 	)
 
 local spectatorNextButton =
 	createSpectatorButton(
 		">",
-		290,
-		530,
+		340,
+		90,
 		50,
 		32
 	)
@@ -1843,8 +1978,8 @@ local spectatorModeButton =
 	createSpectatorButton(
 		"MODO: TELA CHEIA",
 		20,
-		572,
-		320,
+		135,
+		370,
 		32
 	)
 
@@ -1852,8 +1987,8 @@ local spectatorStopButton =
 	createSpectatorButton(
 		"STOP / VOLTAR",
 		20,
-		614,
-		320,
+		177,
+		370,
 		32
 	)
 
@@ -2856,7 +2991,6 @@ RunService:BindToRenderStep(
 		updateAimbot(dt, main.Visible)
 
 		espAccumulator += dt
-        scanMobs(dt)
 
 		if espAccumulator >= config.ESPUpdateInterval then
 			espAccumulator = 0
