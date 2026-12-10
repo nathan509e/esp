@@ -20,6 +20,7 @@ local config = {
 
 	VisibleHue = 0.33,
 	HiddenHue = 0,
+	AllyColor = Color3.fromRGB(100, 200, 255),
 
 	FillIntensity = 0.35,
 	OutlineTransparency = 0,
@@ -59,9 +60,17 @@ local lockedTarget = nil
 
 local espAccumulator = 0
 
+-- Estado do Spectator declarado antes das funções que o consultam.
+local spectatorEnabled = false
+local spectatorFullscreen = true
+
 --------------------------------------------------
 -- LIMPEZA CASO EXECUTE NOVAMENTE
 --------------------------------------------------
+
+pcall(function()
+	RunService:UnbindFromRenderStep("PlayerTools_MainUpdate")
+end)
 
 local oldGui = playerGui:FindFirstChild("ESPSettings")
 
@@ -125,6 +134,15 @@ local function getHiddenColor()
 		1,
 		1
 	)
+end
+
+-- Só considera aliado quando os dois jogadores pertencem ao mesmo Team.
+local function isAlly(player)
+	return player
+		and player ~= localPlayer
+		and localPlayer.Team ~= nil
+		and player.Team ~= nil
+		and player.Team == localPlayer.Team
 end
 
 --------------------------------------------------
@@ -285,9 +303,18 @@ local function createHighlight(player)
 	end
 
 	local function apply(character)
+		if not character or not character.Parent or player.Parent ~= Players then
+			return
+		end
 
 		if highlights[player] then
 			highlights[player]:Destroy()
+			highlights[player] = nil
+		end
+
+		if nameTags[player] then
+			nameTags[player]:Destroy()
+			nameTags[player] = nil
 		end
 
 		local highlight =
@@ -324,9 +351,13 @@ local function createHighlight(player)
 		apply(player.Character)
 	end
 
-	player.CharacterAdded:Connect(
-		apply
-	)
+	player.CharacterAdded:Connect(function(character)
+		task.defer(function()
+			if player.Character == character then
+				apply(character)
+			end
+		end)
+	end)
 end
 
 local function removeHighlight(player)
@@ -464,31 +495,29 @@ end
 -- VALIDAR ALVO AIMBOT
 --------------------------------------------------
 
-local function isValidAimbotTarget(player)
-
-	if not player
-		or player == localPlayer
-	then
+local function isValidAimbotTarget(player, isLocked)
+	if not player or player == localPlayer or isAlly(player) then
 		return false
 	end
 
-	local character, _, head =
-		getValidCharacter(player)
-
+	local character, _, head = getValidCharacter(player)
 	if not character then
 		return false
 	end
 
-	local distance =
-		getScreenDistance(head)
-
-	if not distance
-		or distance > config.AimbotFOV
-	then
+	local distance = getScreenDistance(head)
+	if not distance then
 		return false
 	end
 
-	if not isPlayerVisible(player) then
+	-- Margem maior para o alvo já travado evita troca de alvo por
+	-- pequenas oscilações na posição da cabeça.
+	local allowedFOV = config.AimbotFOV
+	if isLocked then
+		allowedFOV = config.AimbotFOV * 1.35
+	end
+
+	if distance > allowedFOV or not isPlayerVisible(player) then
 		return false
 	end
 
@@ -509,7 +538,7 @@ local function findClosestTarget()
 		Players:GetPlayers()
 	) do
 
-		if player ~= localPlayer then
+		if player ~= localPlayer and not isAlly(player) then
 
 			local character, _, head =
 				getValidCharacter(player)
@@ -542,85 +571,43 @@ end
 --------------------------------------------------
 
 local function updateAimbot(dt, menuOpen)
-
-	if not config.AimbotEnabled then
+	if not config.AimbotEnabled or not rightMouseDown or menuOpen then
 		lockedTarget = nil
 		return
 	end
 
-	-- somente segurando RMB
-	if not rightMouseDown then
+	-- O Spectator em tela cheia é o único controlador da câmera principal.
+	if spectatorEnabled and spectatorFullscreen then
 		lockedTarget = nil
 		return
 	end
 
-	-- não mexer enquanto configura menu
-	if menuOpen then
-		return
-	end
-
-	camera =
-		workspace.CurrentCamera
-
+	camera = workspace.CurrentCamera
 	if not camera then
 		return
 	end
 
-	--------------------------------------------------
-	-- MANTER ALVO TRAVADO
-	--------------------------------------------------
-
-	if not isValidAimbotTarget(
-		lockedTarget
-	) then
-
-		lockedTarget =
-			findClosestTarget()
+	if not isValidAimbotTarget(lockedTarget, true) then
+		lockedTarget = findClosestTarget()
 	end
 
 	if not lockedTarget then
 		return
 	end
 
-	local character, _, head =
-		getValidCharacter(
-			lockedTarget
-		)
-
-	if not character then
+	local _, _, head = getValidCharacter(lockedTarget)
+	if not head then
 		lockedTarget = nil
 		return
 	end
 
-	--------------------------------------------------
-	-- CÂMERA
-	--------------------------------------------------
+	local current = camera.CFrame
+	local target = CFrame.lookAt(current.Position, head.Position)
 
-	local current =
-		camera.CFrame
-
-	local target =
-		CFrame.lookAt(
-			current.Position,
-			head.Position
-		)
-
-	--------------------------------------------------
-	-- INTERPOLAÇÃO EXPONENCIAL
-	--
-	-- Muito mais consistente que um Lerp fixo.
-	--------------------------------------------------
-
-	local alpha =
-		1 - math.exp(
-			-config.AimSpeed * dt
-		)
-
-	camera.CFrame =
-		current:Lerp(
-			target,
-			alpha
-		)
+	-- Limita dt para evitar saltos após queda momentânea de FPS.
+	local safeDt = math.clamp(dt, 0, 1 / 20)
+	local alpha = 1 - math.exp(-config.AimSpeed * safeDt)
+	camera.CFrame = current:Lerp(target, alpha)
 end
 
 --------------------------------------------------
@@ -1587,8 +1574,8 @@ hint.TextColor3 =
 
 local spectatorTargetIndex = 1
 local spectatorTarget = nil
-local spectatorEnabled = false
-local spectatorFullscreen = true
+spectatorEnabled = false
+spectatorFullscreen = true
 local spectatorConnection = nil
 
 local PIP_WORLD_RADIUS = 160
@@ -2695,21 +2682,15 @@ local function updateESP()
 		highlight.OutlineTransparency =
 			config.OutlineTransparency
 
-		if isPlayerVisible(player) then
-
-			highlight.FillColor =
-				visibleColor
-
-			highlight.OutlineColor =
-				visibleColor
-
+		if isAlly(player) then
+			highlight.FillColor = config.AllyColor
+			highlight.OutlineColor = config.AllyColor
+		elseif isPlayerVisible(player) then
+			highlight.FillColor = visibleColor
+			highlight.OutlineColor = visibleColor
 		else
-
-			highlight.FillColor =
-				hiddenColor
-
-			highlight.OutlineColor =
-				hiddenColor
+			highlight.FillColor = hiddenColor
+			highlight.OutlineColor = hiddenColor
 		end
 	end
 end
@@ -2718,50 +2699,22 @@ end
 -- MAIN LOOP
 --------------------------------------------------
 
-RunService.RenderStepped:Connect(
+-- Executa depois da câmera padrão do Roblox para evitar disputa de CFrame.
+RunService:BindToRenderStep(
+	"PlayerTools_MainUpdate",
+	Enum.RenderPriority.Camera.Value + 2,
 	function(dt)
+		camera = workspace.CurrentCamera
 
-		camera =
-			workspace.CurrentCamera
+		local diameter = config.AimbotFOV * 2
+		fovCircle.Size = UDim2.fromOffset(diameter, diameter)
+		fovCircle.Visible = config.ShowFOV and config.AimbotEnabled
 
-		--------------------------------------------------
-		-- FOV
-		--------------------------------------------------
-
-		local diameter =
-			config.AimbotFOV * 2
-
-		fovCircle.Size =
-			UDim2.fromOffset(
-				diameter,
-				diameter
-			)
-
-		fovCircle.Visible =
-			config.ShowFOV
-			and config.AimbotEnabled
-
-		--------------------------------------------------
-		-- AIMBOT
-		--------------------------------------------------
-
-		updateAimbot(
-			dt,
-			main.Visible
-		)
-
-		--------------------------------------------------
-		-- ESP COM THROTTLE
-		--------------------------------------------------
+		updateAimbot(dt, main.Visible)
 
 		espAccumulator += dt
-
-		if espAccumulator >=
-			config.ESPUpdateInterval
-		then
-
+		if espAccumulator >= config.ESPUpdateInterval then
 			espAccumulator = 0
-
 			updateESP()
 		end
 	end
