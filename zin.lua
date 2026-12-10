@@ -3732,7 +3732,9 @@ RunService:BindToRenderStep(
 local AUTO_ARMOR = {
     Enabled = true,
     Debug = true,
-    MaxDurability = 120.0,
+    -- O limite passa a acompanhar a durabilidade máxima exibida no próprio item.
+    -- Ex.: 122.5 de máximo => troca somente em 24.5 ou menos.
+    MaxDurability = nil,
     SwapPercent = 0.20,
     ScanInterval = 1.0,
     LastSnapshot = "",
@@ -3746,7 +3748,12 @@ local ARMOR_TYPES = {
     ["botas banhadas a ouro"] = "Botas",
 }
 
-local ARMOR_THRESHOLD = AUTO_ARMOR.MaxDurability * AUTO_ARMOR.SwapPercent -- 24.0
+local function getArmorThreshold(maximum)
+    if type(maximum) ~= "number" or maximum <= 0 then
+        return nil
+    end
+    return maximum * AUTO_ARMOR.SwapPercent
+end
 
 local function normalizeArmorText(value)
     value = string.lower(tostring(value or ""))
@@ -3780,7 +3787,12 @@ local function parseDurability(value)
         current, maximum = normalized:match("([%d%.]+)%s*/%s*([%d%.]+)")
     end
     if current and maximum then
-        return tonumber(current), tonumber(maximum)
+        local currentNumber = tonumber(current)
+        local maximumNumber = tonumber(maximum)
+        if currentNumber and maximumNumber and maximumNumber > 0
+            and currentNumber >= 0 and currentNumber <= maximumNumber then
+            return currentNumber, maximumNumber
+        end
     end
     return nil, nil
 end
@@ -3789,11 +3801,12 @@ end
 -- Esta função fica pronta para ser ligada à fonte real de itens do jogo.
 local function chooseArmorReplacement(armorType, inventoryItems)
     local bestItem = nil
-    local bestDurability = ARMOR_THRESHOLD
+    local bestDurability = 0
 
     for _, item in ipairs(inventoryItems or {}) do
+        local threshold = getArmorThreshold(item.maxDurability)
         if item.type == armorType and type(item.durability) == "number"
-            and item.durability > ARMOR_THRESHOLD then
+            and threshold and item.durability > threshold then
             if item.durability > bestDurability then
                 bestItem = item
                 bestDurability = item.durability
@@ -3854,7 +3867,7 @@ local function scanArmorInterface()
     end
 
     if AUTO_ARMOR.Debug then
-        print("[ARK Hub][AutoArmor] Interface escaneada. Limite fixo:", ARMOR_THRESHOLD)
+        print("[ARK Hub][AutoArmor] Interface escaneada. Gatilho: 20% da durabilidade máxima do item.")
         for _, line in ipairs(tooltipItemLines) do
             print("[ARK Hub][AutoArmor][ItemBox]", line)
         end
@@ -3862,10 +3875,17 @@ local function scanArmorInterface()
             print("[ARK Hub][AutoArmor]", line)
         end
         if foundDurability and foundMaximum then
+            local threshold = getArmorThreshold(foundMaximum)
+            local percent = (foundDurability / foundMaximum) * 100
             print(string.format(
-                "[ARK Hub][AutoArmor] Durabilidade do item sob o cursor: %.1f / %.1f",
-                foundDurability, foundMaximum
+                "[ARK Hub][AutoArmor] ItemBox: %.1f / %.1f | %.1f%% | limite de troca: %.1f",
+                foundDurability, foundMaximum, percent, threshold
             ))
+            if foundDurability > threshold then
+                print("[ARK Hub][AutoArmor] Estado: acima do limite; não deve trocar.")
+            else
+                print("[ARK Hub][AutoArmor] Estado: atingiu 20%% ou menos; candidato a troca (se houver reserva do mesmo tipo).")
+            end
         else
             print("[ARK Hub][AutoArmor] Durabilidade não encontrada no ItemBox. Nenhum valor 0 será presumido.")
         end
@@ -3879,4 +3899,4 @@ task.spawn(function()
     end
 end)
 
-print("[ARK Hub] AutoArmor experimental carregado. Troca em:", ARMOR_THRESHOLD, "/", AUTO_ARMOR.MaxDurability)
+print("[ARK Hub] AutoArmor diagnóstico carregado. Gatilho: 20% do máximo de cada item.")
