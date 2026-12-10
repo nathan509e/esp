@@ -57,6 +57,7 @@ local originalCollision = {}
 
 local rightMouseDown = false
 local lockedTarget = nil
+local lockedTargetLastVisible = 0
 
 local espAccumulator = 0
 
@@ -378,6 +379,7 @@ local function removeHighlight(player)
 
 	if lockedTarget == player then
 		lockedTarget = nil
+		lockedTargetLastVisible = 0
 	end
 end
 
@@ -505,23 +507,16 @@ local function isValidAimbotTarget(player, isLocked)
 		return false
 	end
 
-	local distance = getScreenDistance(head)
-	if not distance then
-		return false
+	-- O FOV é usado para adquirir o alvo, não para derrubar uma trava
+	-- que já foi adquirida. Isso evita perder/trocar o alvo na borda do círculo.
+	if isPlayerVisible(player) then
+		lockedTargetLastVisible = os.clock()
+		return true
 	end
 
-	-- Margem maior para o alvo já travado evita troca de alvo por
-	-- pequenas oscilações na posição da cabeça.
-	local allowedFOV = config.AimbotFOV
-	if isLocked then
-		allowedFOV = config.AimbotFOV * 1.35
-	end
-
-	if distance > allowedFOV or not isPlayerVisible(player) then
-		return false
-	end
-
-	return true
+	-- Pequena tolerância a oscilações do raycast (acessórios/partes do avatar).
+	-- Se a obstrução persistir, a trava é liberada normalmente.
+	return isLocked and (os.clock() - lockedTargetLastVisible) <= 0.25
 end
 
 --------------------------------------------------
@@ -589,6 +584,7 @@ local function updateAimbot(dt, menuOpen)
 
 	if not isValidAimbotTarget(lockedTarget, true) then
 		lockedTarget = findClosestTarget()
+		lockedTargetLastVisible = lockedTarget and os.clock() or 0
 	end
 
 	if not lockedTarget then
@@ -2576,6 +2572,7 @@ UserInputService.InputEnded:Connect(
 
 			lockedTarget =
 				nil
+			lockedTargetLastVisible = 0
 		end
 	end
 )
