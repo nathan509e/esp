@@ -77,6 +77,8 @@ local highlights = {}
 local nameTags = {}
 local mobHighlights = {}
 local mobNameTags = {}
+local playerHealthBars = {}
+local mobHealthBars = {}
 
 local noclipConnection = nil
 local originalCollision = {}
@@ -248,6 +250,126 @@ localPlayer.CharacterAdded:Connect(function()
 end)
 
 --------------------------------------------------
+-- BARRA DE VIDA VERTICAL (PLAYERS E DINOS)
+--------------------------------------------------
+
+local function findHealthSource(model)
+    local humanoid = model:FindFirstChildWhichIsA("Humanoid", true)
+    if humanoid then
+        return function()
+            return humanoid.Health, humanoid.MaxHealth
+        end
+    end
+
+    -- Suporte a criaturas customizadas que exponham Health/MaxHealth
+    -- como atributos ou ValueObjects no próprio modelo/descendentes.
+    local function readNumber(instance, names)
+        for _, wanted in ipairs(names) do
+            local attr = instance:GetAttribute(wanted)
+            if typeof(attr) == "number" then return attr end
+        end
+        for _, child in ipairs(instance:GetDescendants()) do
+            for _, wanted in ipairs(names) do
+                if string.lower(child.Name) == string.lower(wanted)
+                    and (child:IsA("NumberValue") or child:IsA("IntValue")) then
+                    return child.Value
+                end
+            end
+        end
+        return nil
+    end
+
+    local health = readNumber(model, {"Health", "HP", "CurrentHealth"})
+    local maxHealth = readNumber(model, {"MaxHealth", "MaxHP", "HealthMax"})
+    if health ~= nil and maxHealth ~= nil and maxHealth > 0 then
+        return function()
+            return readNumber(model, {"Health", "HP", "CurrentHealth"}) or health,
+                readNumber(model, {"MaxHealth", "MaxHP", "HealthMax"}) or maxHealth
+        end
+    end
+    return nil
+end
+
+local function createVerticalHealthBar(model, targetTable, adornee)
+    if targetTable[model] then
+        targetTable[model]:Destroy()
+        targetTable[model] = nil
+    end
+
+    local healthReader = findHealthSource(model)
+    if not healthReader or not adornee then return end
+
+    local height = 4.5
+    pcall(function()
+        height = model:GetExtentsSize().Y
+    end)
+    local pixelHeight = math.clamp(math.floor(height * 24), 80, 170)
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "VerticalHealthESP"
+    billboard.Adornee = adornee
+    billboard.Size = UDim2.fromOffset(9, pixelHeight)
+    billboard.StudsOffset = Vector3.new(-1.35, 0, 0)
+    billboard.AlwaysOnTop = true
+    billboard.MaxDistance = 2500
+    billboard.Enabled = config.ESPEnabled
+    billboard.Parent = playerGui
+
+    local background = Instance.new("Frame")
+    background.Name = "Background"
+    background.Size = UDim2.fromScale(1, 1)
+    background.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+    background.BackgroundTransparency = 0.15
+    background.BorderSizePixel = 1
+    background.BorderColor3 = Color3.fromRGB(0, 0, 0)
+    background.ClipsDescendants = true
+    background.Parent = billboard
+
+    local fill = Instance.new("Frame")
+    fill.Name = "Fill"
+    fill.AnchorPoint = Vector2.new(0, 1)
+    fill.Position = UDim2.fromScale(0, 1)
+    fill.Size = UDim2.fromScale(1, 1)
+    fill.BorderSizePixel = 0
+    fill.BackgroundColor3 = Color3.fromRGB(55, 220, 85)
+    fill.Parent = background
+
+    billboard:SetAttribute("HealthBarModel", model:GetFullName())
+    billboard:SetAttribute("HealthBarCreated", true)
+    billboard:SetAttribute("HealthBarReaderAvailable", true)
+    targetTable[model] = billboard
+
+    local function refresh()
+        if not billboard.Parent then return end
+        local current, maximum = healthReader()
+        if typeof(current) ~= "number" or typeof(maximum) ~= "number" or maximum <= 0 then
+            billboard.Enabled = false
+            return
+        end
+        local ratio = math.clamp(current / maximum, 0, 1)
+        fill.Size = UDim2.fromScale(1, ratio)
+        fill.BackgroundColor3 = Color3.fromRGB(235, 65, 65):Lerp(
+            Color3.fromRGB(55, 220, 85), math.clamp((ratio - 0.15) / 0.85, 0, 1)
+        )
+        billboard.Enabled = config.ESPEnabled and ratio > 0
+    end
+    refresh()
+    billboard:SetAttribute("HealthBarRefreshReady", true)
+    return refresh
+end
+
+local playerHealthRefresh = {}
+local mobHealthRefresh = {}
+
+local function removeHealthBar(model, barTable, refreshTable)
+    if barTable[model] then
+        barTable[model]:Destroy()
+        barTable[model] = nil
+    end
+    refreshTable[model] = nil
+end
+
+--------------------------------------------------
 -- NAME ESP
 --------------------------------------------------
 
@@ -373,6 +495,11 @@ local function createHighlight(player)
 			player,
 			character
 		)
+
+        local root = character:FindFirstChild("HumanoidRootPart")
+            or character:FindFirstChild("UpperTorso")
+            or character:FindFirstChild("Torso")
+        playerHealthRefresh[player] = createVerticalHealthBar(character, playerHealthBars, root)
 	end
 
 	if player.Character then
@@ -403,6 +530,10 @@ local function removeHighlight(player)
 		nameTags[player] = nil
 
 	end
+
+    if player.Character then
+        removeHealthBar(player.Character, playerHealthBars, playerHealthRefresh)
+    end
 
 	if lockedTarget == player then
 		lockedTarget = nil
@@ -436,6 +567,7 @@ local function removeMobESP(model)
         mobNameTags[model]:Destroy()
         mobNameTags[model] = nil
     end
+    removeHealthBar(model, mobHealthBars, mobHealthRefresh)
 end
 
 -- Muitos jogos usam rigs próprios para dinossauros, sem Humanoid.
@@ -656,6 +788,11 @@ local function registerMob(model)
     label.TextSize = 13
     label.Parent = billboard
     mobNameTags[model] = billboard
+
+    local healthAdornee = model:FindFirstChild("HumanoidRootPart", true)
+        or model.PrimaryPart
+        or adornee
+    mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
 
     model.AncestryChanged:Connect(function(_, parent)
         if not parent then removeMobESP(model) end
@@ -3169,6 +3306,10 @@ updateESP = function()
             local passesName = mobMatchesNameFilter(model)
             local shouldShow = config.ESPEnabled and config.MobESPEnabled and passesLevel and passesName
             highlight.Enabled = shouldShow
+            local mobBar = mobHealthBars[model]
+            if mobBar then mobBar.Enabled = shouldShow end
+            local refreshMobHealth = mobHealthRefresh[model]
+            if refreshMobHealth then refreshMobHealth() end
             highlight.FillColor = config.MobESPColor
             highlight.OutlineColor = PALETTE.blue2
             local tag = mobNameTags[model]
@@ -3190,6 +3331,12 @@ updateESP = function()
 
 		highlight.Enabled =
 			config.ESPEnabled
+
+        local character = player.Character
+        local playerBar = character and playerHealthBars[character]
+        if playerBar then playerBar.Enabled = config.ESPEnabled end
+        local refreshPlayerHealth = character and playerHealthRefresh[player]
+        if refreshPlayerHealth then refreshPlayerHealth() end
 
 		if not config.ESPEnabled then
 			continue
@@ -3239,3 +3386,164 @@ RunService:BindToRenderStep(
 		end
 	end
 )
+--------------------------------------------------
+-- AUTO ARMADURA (MODO EXPERIMENTAL / DIAGNÓSTICO)
+-- PRIMAL: Evolved
+--
+-- Regras preparadas:
+--   * Limite de troca: 20% (24.0 / 120.0)
+--   * Reserva precisa ter MAIS de 24.0 de durabilidade
+--   * Tipo da peça é usado para diferenciar os cinco slots
+--
+-- IMPORTANTE:
+-- O jogo não expõe, nas interfaces visíveis analisadas, uma API pública
+-- para ler os dados internos do inventário ou solicitar equipar um item.
+-- Esta versão monitora os textos/atributos visíveis da interface e registra
+-- os dados encontrados no console. Ela NÃO simula cliques nem chama remotes
+-- desconhecidos, para evitar equipar/soltar o item errado.
+--------------------------------------------------
+
+local AUTO_ARMOR = {
+    Enabled = true,
+    Debug = true,
+    MaxDurability = 120.0,
+    SwapPercent = 0.20,
+    ScanInterval = 1.0,
+    LastSnapshot = "",
+}
+
+local ARMOR_TYPES = {
+    ["capacete banhado a ouro"] = "Capacete",
+    ["peitoral banhado a ouro"] = "Peitoral",
+    ["leggings banhadas a ouro"] = "Leggings",
+    ["luvas banhadas a ouro"] = "Luvas",
+    ["botas banhadas a ouro"] = "Botas",
+}
+
+local ARMOR_THRESHOLD = AUTO_ARMOR.MaxDurability * AUTO_ARMOR.SwapPercent -- 24.0
+
+local function normalizeArmorText(value)
+    value = string.lower(tostring(value or ""))
+    value = value:gsub("á", "a"):gsub("à", "a"):gsub("ã", "a")
+    value = value:gsub("é", "e"):gsub("ê", "e")
+    value = value:gsub("í", "i")
+    value = value:gsub("ó", "o"):gsub("ô", "o"):gsub("õ", "o")
+    value = value:gsub("ú", "u"):gsub("ç", "c")
+    return value
+end
+
+local function getArmorTypeFromText(value)
+    local normalized = normalizeArmorText(value)
+    for itemName, armorType in pairs(ARMOR_TYPES) do
+        if string.find(normalized, normalizeArmorText(itemName), 1, true) then
+            return armorType
+        end
+    end
+    return nil
+end
+
+local function parseDurability(value)
+    if type(value) == "number" then
+        return value
+    end
+
+    local normalized = tostring(value or ""):gsub(",", ".")
+    local current = normalized:match("([%d%.]+)%s*/%s*[%d%.]+")
+    if not current then
+        current = normalized:match("durabilidade:%s*([%d%.]+)")
+            or normalized:match("durability:%s*([%d%.]+)")
+    end
+    return current and tonumber(current) or nil
+end
+
+-- Escolhe apenas reservas do mesmo tipo e acima do limite de 20%.
+-- Esta função fica pronta para ser ligada à fonte real de itens do jogo.
+local function chooseArmorReplacement(armorType, inventoryItems)
+    local bestItem = nil
+    local bestDurability = ARMOR_THRESHOLD
+
+    for _, item in ipairs(inventoryItems or {}) do
+        if item.type == armorType and type(item.durability) == "number"
+            and item.durability > ARMOR_THRESHOLD then
+            if item.durability > bestDurability then
+                bestItem = item
+                bestDurability = item.durability
+            end
+        end
+    end
+
+    return bestItem
+end
+
+local function getVisibleGuiText(root)
+    local lines = {}
+    for _, object in ipairs(root:GetDescendants()) do
+        if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+            if object.Visible and object.Text and object.Text ~= "" then
+                table.insert(lines, object:GetFullName() .. " = " .. object.Text)
+            end
+        end
+    end
+    return lines
+end
+
+local function scanArmorInterface()
+    if not AUTO_ARMOR.Enabled then
+        return
+    end
+
+    local lines = getVisibleGuiText(playerGui)
+    local snapshot = table.concat(lines, "\n")
+    if snapshot == AUTO_ARMOR.LastSnapshot then
+        return
+    end
+    AUTO_ARMOR.LastSnapshot = snapshot
+
+    local foundTypes = {}
+    local foundDurability = nil
+    local tooltipText = {}
+
+    for _, line in ipairs(lines) do
+        local armorType = getArmorTypeFromText(line)
+        if armorType then
+            foundTypes[armorType] = true
+        end
+
+        local durability = parseDurability(line)
+        if durability then
+            foundDurability = durability
+        end
+
+        local normalized = normalizeArmorText(line)
+        if string.find(normalized, "durabilidade", 1, true)
+            or string.find(normalized, "durability", 1, true)
+            or string.find(normalized, "armadura", 1, true) then
+            table.insert(tooltipText, line)
+        end
+    end
+
+    if AUTO_ARMOR.Debug then
+        print("[ARK Hub][AutoArmor] Interface escaneada. Limite:", ARMOR_THRESHOLD)
+        for armorType in pairs(foundTypes) do
+            print("[ARK Hub][AutoArmor] Tipo reconhecido:", armorType)
+        end
+        for _, line in ipairs(tooltipText) do
+            print("[ARK Hub][AutoArmor][UI]", line)
+        end
+        if foundDurability then
+            print("[ARK Hub][AutoArmor] Durabilidade detectada:", foundDurability)
+        end
+        if #lines == 0 then
+            print("[ARK Hub][AutoArmor] Nenhum texto visível de inventário encontrado. Abra o inventário e passe o mouse sobre uma peça.")
+        end
+    end
+end
+
+-- O monitor não interfere no loop principal de ESP/Aimbot/Noclip.
+task.spawn(function()
+    while task.wait(AUTO_ARMOR.ScanInterval) do
+        pcall(scanArmorInterface)
+    end
+end)
+
+print("[ARK Hub] AutoArmor experimental carregado. Troca em:", ARMOR_THRESHOLD, "/", AUTO_ARMOR.MaxDurability)
