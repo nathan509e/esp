@@ -3769,17 +3769,20 @@ local function getArmorTypeFromText(value)
 end
 
 local function parseDurability(value)
-    if type(value) == "number" then
-        return value
-    end
-
-    local normalized = tostring(value or ""):gsub(",", ".")
-    local current = normalized:match("([%d%.]+)%s*/%s*[%d%.]+")
+    -- Aceita tanto "Durability: 120 / 120" quanto "Durabilidade: 120,0 / 120,0".
+    -- A leitura é case-insensitive e devolve atual + máximo.
+    local normalized = tostring(value or ""):lower():gsub(",", ".")
+    local current, maximum = normalized:match("durability%s*:%s*([%d%.]+)%s*/%s*([%d%.]+)")
     if not current then
-        current = normalized:match("durabilidade:%s*([%d%.]+)")
-            or normalized:match("durability:%s*([%d%.]+)")
+        current, maximum = normalized:match("durabilidade%s*:%s*([%d%.]+)%s*/%s*([%d%.]+)")
     end
-    return current and tonumber(current) or nil
+    if not current then
+        current, maximum = normalized:match("([%d%.]+)%s*/%s*([%d%.]+)")
+    end
+    if current and maximum then
+        return tonumber(current), tonumber(maximum)
+    end
+    return nil, nil
 end
 
 -- Escolhe apenas reservas do mesmo tipo e acima do limite de 20%.
@@ -3825,42 +3828,46 @@ local function scanArmorInterface()
     end
     AUTO_ARMOR.LastSnapshot = snapshot
 
-    local foundTypes = {}
-    local foundDurability = nil
-    local tooltipText = {}
+    local foundDurability, foundMaximum = nil, nil
+    local tooltipLines = {}
+    local tooltipItemLines = {}
 
     for _, line in ipairs(lines) do
-        local armorType = getArmorTypeFromText(line)
-        if armorType then
-            foundTypes[armorType] = true
-        end
-
-        local durability = parseDurability(line)
-        if durability then
-            foundDurability = durability
-        end
-
         local normalized = normalizeArmorText(line)
-        if string.find(normalized, "durabilidade", 1, true)
-            or string.find(normalized, "durability", 1, true)
-            or string.find(normalized, "armadura", 1, true) then
-            table.insert(tooltipText, line)
+        local isItemTooltip = string.find(line, ".BadWaveTooltip.Canvas.Tooltip.ItemBox.", 1, true) ~= nil
+        local isRecipeTooltip = string.find(line, ".BadWaveTooltip.Canvas.Tooltip.RecipeBox.", 1, true) ~= nil
+
+        -- RecipeBox contém estatísticas de receita/preview e não deve ser
+        -- confundido com a durabilidade do item real sob o cursor.
+        if isItemTooltip then
+            table.insert(tooltipItemLines, line)
+            if string.find(normalized, "durability", 1, true)
+                or string.find(normalized, "durabilidade", 1, true) then
+                local current, maximum = parseDurability(line)
+                if current and maximum then
+                    foundDurability, foundMaximum = current, maximum
+                end
+            end
+        elseif isRecipeTooltip and AUTO_ARMOR.Debug then
+            table.insert(tooltipLines, "[IGNORADO - RecipeBox/preview] " .. line)
         end
     end
 
     if AUTO_ARMOR.Debug then
-        print("[ARK Hub][AutoArmor] Interface escaneada. Limite:", ARMOR_THRESHOLD)
-        for armorType in pairs(foundTypes) do
-            print("[ARK Hub][AutoArmor] Tipo reconhecido:", armorType)
+        print("[ARK Hub][AutoArmor] Interface escaneada. Limite fixo:", ARMOR_THRESHOLD)
+        for _, line in ipairs(tooltipItemLines) do
+            print("[ARK Hub][AutoArmor][ItemBox]", line)
         end
-        for _, line in ipairs(tooltipText) do
-            print("[ARK Hub][AutoArmor][UI]", line)
+        for _, line in ipairs(tooltipLines) do
+            print("[ARK Hub][AutoArmor]", line)
         end
-        if foundDurability then
-            print("[ARK Hub][AutoArmor] Durabilidade detectada:", foundDurability)
-        end
-        if #lines == 0 then
-            print("[ARK Hub][AutoArmor] Nenhum texto visível de inventário encontrado. Abra o inventário e passe o mouse sobre uma peça.")
+        if foundDurability and foundMaximum then
+            print(string.format(
+                "[ARK Hub][AutoArmor] Durabilidade do item sob o cursor: %.1f / %.1f",
+                foundDurability, foundMaximum
+            ))
+        else
+            print("[ARK Hub][AutoArmor] Durabilidade não encontrada no ItemBox. Nenhum valor 0 será presumido.")
         end
     end
 end
