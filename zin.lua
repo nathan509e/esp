@@ -43,6 +43,8 @@ local config = {
 	AllyColor = PALETTE.ally,
     MobESPEnabled = true,
     MobESPColor = PALETTE.mob,
+    MobMinLevel = 0,
+    MobNameFilter = "",
 
 	FillIntensity = 0.35,
 	OutlineTransparency = 0,
@@ -84,6 +86,7 @@ local lockedTarget = nil
 local lockedTargetLastVisible = 0
 
 local espAccumulator = 0
+local updateESP -- forward declaration for filter UI callbacks
 
 -- Estado do Spectator declarado antes das funções que o consultam.
 local spectatorEnabled = false
@@ -449,26 +452,21 @@ local function normalizeMobToken(name)
 end
 
 local function isIgnoredMobPartName(name)
-    -- Ignora modelos cujo nome é formado apenas por identificadores auxiliares,
-    -- inclusive combinações como "Gate Rig Sela".
-    local words = string.lower(tostring(name or "")):gsub("[^%w]+", " ")
-    local found = false
-    for word in words:gmatch("%S+") do
-        found = true
-        if word ~= "gate" and word ~= "rig" and word ~= "sela" and word ~= "saddle" then
-            return false
-        end
-    end
-    return found
+    -- Gate jamais deve ser tratado como criatura/entidade de ESP.
+    local normalized = normalizeMobToken(name)
+    return normalized == "gate"
+        or normalized == "rig"
+        or normalized == "sela"
+        or normalized == "saddle"
 end
 
 local function getCleanMobName(name)
     local cleaned = tostring(name or "")
-    -- Remove palavras auxiliares completas, sem alterar palavras como "Alligator".
-    cleaned = cleaned:gsub("[Gg][Aa][Tt][Ee]", " ")
-    cleaned = cleaned:gsub("[Rr][Ii][Gg]", " ")
-    cleaned = cleaned:gsub("[Ss][Ee][Ll][Aa]", " ")
-    cleaned = cleaned:gsub("[Ss][Aa][Dd][Dd][Ll][Ee]", " ")
+    -- Remove palavras inteiras, sem apagar sequências dentro de nomes legítimos.
+    cleaned = cleaned:gsub("([%s_%-])?[Gg][Aa][Tt][Ee]([%s_%-]?)", " ")
+    cleaned = cleaned:gsub("([%s_%-])?[Rr][Ii][Gg]([%s_%-]?)", " ")
+    cleaned = cleaned:gsub("([%s_%-])?[Ss][Ee][Ll][Aa]([%s_%-]?)", " ")
+    cleaned = cleaned:gsub("([%s_%-])?[Ss][Aa][Dd][Dd][Ll][Ee]([%s_%-]?)", " ")
     cleaned = cleaned:gsub("[%s_%-]+", " ")
     cleaned = cleaned:gsub("^%s+", ""):gsub("%s+$", "")
     return cleaned ~= "" and cleaned or "Dinossauro"
@@ -562,6 +560,27 @@ local function getMobLevel(model)
     return nil
 end
 
+local function getMobSearchName(model)
+    -- Usa o nome da criatura e nomes de modelos-pai, ignorando containers genéricos.
+    local parts = {}
+    local current = model
+    while current and current ~= workspace do
+        if current:IsA("Model") and not isIgnoredMobPartName(current.Name) then
+            table.insert(parts, getCleanMobName(current.Name))
+        end
+        current = current.Parent
+    end
+    return string.lower(table.concat(parts, " "))
+end
+
+local function mobMatchesNameFilter(model)
+    local filter = string.lower(tostring(config.MobNameFilter or ""))
+    filter = filter:gsub("^%s+", ""):gsub("%s+$", "")
+    if filter == "" then return true end
+    local searchable = getMobSearchName(model)
+    return string.find(searchable, filter, 1, true) ~= nil
+end
+
 local function updateMobLabel(model, label)
     local now = os.clock()
     local cached = mobLevelCache[model]
@@ -572,14 +591,23 @@ local function updateMobLabel(model, label)
     -- A etiqueta mostra somente o nome da criatura e seu nível, quando disponível.
     local displayName = getCleanMobName(model.Name)
     label.Text = cached.level and (displayName .. "  |  Lv. " .. cached.level) or displayName
+    return cached.level and tonumber(cached.level) or nil
 end
 
 local function registerMob(model)
     if not config.MobESPEnabled or not model or not model:IsA("Model") then
         return
     end
-    if isPlayerCharacter(model) or mobHighlights[model] or isIgnoredMobPartName(model.Name) then
+    if isPlayerCharacter(model) or mobHighlights[model] then
         return
+    end
+    -- Não registra Gate nem modelos auxiliares Rig/Sela/Saddle em qualquer nível.
+    local ancestor = model
+    while ancestor and ancestor ~= workspace do
+        if isIgnoredMobPartName(ancestor.Name) then
+            return
+        end
+        ancestor = ancestor.Parent
     end
 
     local humanoid = model:FindFirstChildWhichIsA("Humanoid", true)
@@ -1264,6 +1292,148 @@ local mobButton, setMobButton = createToggle(
 mobButton.Position = UDim2.fromOffset(284, 50)
 mobButton.Size = UDim2.fromOffset(78, 32)
 mobButton.TextSize = 11
+
+-- Filtro mínimo de nível: 0 desativa o filtro; 120 mostra Lv. 120 ou superior.
+local levelLabel = Instance.new("TextLabel")
+levelLabel.Name = "DinoLevelFilterLabel"
+levelLabel.BackgroundTransparency = 1
+levelLabel.Position = UDim2.fromOffset(20, 94)
+levelLabel.Size = UDim2.fromOffset(150, 24)
+levelLabel.Font = Enum.Font.Gotham
+levelLabel.TextSize = 12
+levelLabel.TextXAlignment = Enum.TextXAlignment.Left
+levelLabel.TextColor3 = PALETTE.blue2
+levelLabel.Text = "NÍVEL MÍNIMO DOS DINOS"
+levelLabel.Parent = main
+
+local levelBox = Instance.new("TextBox")
+levelBox.Name = "DinoMinLevelInput"
+levelBox.Position = UDim2.fromOffset(180, 90)
+levelBox.Size = UDim2.fromOffset(72, 28)
+levelBox.BackgroundColor3 = PALETTE.navy1
+levelBox.BorderSizePixel = 0
+levelBox.Font = Enum.Font.GothamBold
+levelBox.TextSize = 13
+levelBox.TextColor3 = Color3.new(1, 1, 1)
+levelBox.PlaceholderText = "0"
+levelBox.PlaceholderColor3 = PALETTE.blue2
+levelBox.Text = tostring(config.MobMinLevel)
+levelBox.ClearTextOnFocus = false
+levelBox.Parent = main
+local levelBoxCorner = Instance.new("UICorner")
+levelBoxCorner.CornerRadius = UDim.new(0, 5)
+levelBoxCorner.Parent = levelBox
+
+-- Filtro por espécie: aceita digitação livre e seleção rápida no menu.
+local dinoNameLabel = Instance.new("TextLabel")
+dinoNameLabel.Name = "DinoNameFilterLabel"
+dinoNameLabel.BackgroundTransparency = 1
+dinoNameLabel.Position = UDim2.fromOffset(20, 132)
+dinoNameLabel.Size = UDim2.fromOffset(150, 24)
+dinoNameLabel.Font = Enum.Font.Gotham
+dinoNameLabel.TextSize = 12
+dinoNameLabel.TextXAlignment = Enum.TextXAlignment.Left
+dinoNameLabel.TextColor3 = PALETTE.blue2
+dinoNameLabel.Text = "FILTRAR POR DINO"
+dinoNameLabel.Parent = main
+
+local dinoNameBox = Instance.new("TextBox")
+dinoNameBox.Name = "DinoNameFilterInput"
+dinoNameBox.Position = UDim2.fromOffset(180, 128)
+dinoNameBox.Size = UDim2.fromOffset(112, 28)
+dinoNameBox.BackgroundColor3 = PALETTE.navy1
+dinoNameBox.BorderSizePixel = 0
+dinoNameBox.Font = Enum.Font.GothamBold
+dinoNameBox.TextSize = 12
+dinoNameBox.TextColor3 = Color3.new(1, 1, 1)
+dinoNameBox.PlaceholderText = "Todos"
+dinoNameBox.PlaceholderColor3 = PALETTE.blue2
+dinoNameBox.Text = config.MobNameFilter
+dinoNameBox.ClearTextOnFocus = false
+dinoNameBox.Parent = main
+local dinoNameCorner = Instance.new("UICorner")
+dinoNameCorner.CornerRadius = UDim.new(0, 5)
+dinoNameCorner.Parent = dinoNameBox
+
+local dinoSelectButton = Instance.new("TextButton")
+dinoSelectButton.Name = "DinoQuickSelect"
+dinoSelectButton.Position = UDim2.fromOffset(300, 128)
+dinoSelectButton.Size = UDim2.fromOffset(62, 28)
+dinoSelectButton.BackgroundColor3 = PALETTE.violet2
+dinoSelectButton.BorderSizePixel = 0
+dinoSelectButton.Font = Enum.Font.GothamBold
+dinoSelectButton.TextSize = 11
+dinoSelectButton.TextColor3 = Color3.new(1, 1, 1)
+dinoSelectButton.Text = "LISTA ▼"
+dinoSelectButton.Parent = main
+local dinoSelectCorner = Instance.new("UICorner")
+dinoSelectCorner.CornerRadius = UDim.new(0, 5)
+dinoSelectCorner.Parent = dinoSelectButton
+
+local dinoOptionsFrame = Instance.new("Frame")
+dinoOptionsFrame.Name = "DinoQuickSelectOptions"
+dinoOptionsFrame.Position = UDim2.fromOffset(300, 160)
+dinoOptionsFrame.Size = UDim2.fromOffset(110, 0)
+dinoOptionsFrame.BackgroundColor3 = PALETTE.navy1
+dinoOptionsFrame.BorderSizePixel = 0
+dinoOptionsFrame.ClipsDescendants = true
+dinoOptionsFrame.Visible = false
+dinoOptionsFrame.ZIndex = 20
+dinoOptionsFrame.Parent = main
+local dinoOptionsLayout = Instance.new("UIListLayout")
+dinoOptionsLayout.Padding = UDim.new(0, 2)
+dinoOptionsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+dinoOptionsLayout.Parent = dinoOptionsFrame
+local dinoOptionsCorner = Instance.new("UICorner")
+dinoOptionsCorner.CornerRadius = UDim.new(0, 5)
+dinoOptionsCorner.Parent = dinoOptionsFrame
+
+local dinoOptions = {
+    "Todos", "Moschops", "Raptor", "T-Rex", "Triceratops",
+    "Stegosaurus", "Brontosaurus", "Pteranodon", "Carnotaurus",
+    "Ankylosaurus", "Spinosaurus", "Parasaur"
+}
+for index, optionName in ipairs(dinoOptions) do
+    local option = Instance.new("TextButton")
+    option.Name = "DinoOption_" .. normalizeMobToken(optionName)
+    option.Size = UDim2.new(1, -4, 0, 24)
+    option.BackgroundColor3 = PALETTE.violet1
+    option.BorderSizePixel = 0
+    option.Font = Enum.Font.Gotham
+    option.TextSize = 11
+    option.TextColor3 = Color3.new(1, 1, 1)
+    option.Text = optionName
+    option.LayoutOrder = index
+    option.ZIndex = 21
+    option.Parent = dinoOptionsFrame
+    option.MouseButton1Click:Connect(function()
+        config.MobNameFilter = optionName == "Todos" and "" or optionName
+        dinoNameBox.Text = config.MobNameFilter
+        dinoOptionsFrame.Visible = false
+        updateESP()
+    end)
+end
+
+dinoSelectButton.MouseButton1Click:Connect(function()
+    dinoOptionsFrame.Visible = not dinoOptionsFrame.Visible
+    dinoOptionsFrame.Size = UDim2.fromOffset(110, dinoOptionsFrame.Visible and (#dinoOptions * 26 + 4) or 0)
+end)
+
+dinoNameBox.FocusLost:Connect(function()
+    config.MobNameFilter = dinoNameBox.Text
+    updateESP()
+end)
+
+levelBox.FocusLost:Connect(function()
+    local value = tonumber(levelBox.Text)
+    if not value then
+        value = config.MobMinLevel
+    end
+    value = math.max(0, math.floor(value))
+    config.MobMinLevel = value
+    levelBox.Text = tostring(value)
+    updateESP()
+end)
 
 --------------------------------------------------
 -- AJUSTAR OS 3 BOTÕES NA MESMA LINHA
@@ -2832,6 +3002,26 @@ ContextActionService:BindActionAtPriority(
     function(_, inputState)
         if inputState == Enum.UserInputState.Begin then
             main.Visible = not main.Visible
+            if main.Visible then
+                if not _G.__ESPPreviousMouseState then
+                    _G.__ESPPreviousMouseState = {
+                        behavior = UserInputService.MouseBehavior,
+                        icon = UserInputService.MouseIconEnabled
+                    }
+                end
+                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+                UserInputService.MouseIconEnabled = true
+            else
+                local previous = _G.__ESPPreviousMouseState
+                if previous then
+                    UserInputService.MouseBehavior = previous.behavior or Enum.MouseBehavior.Default
+                    UserInputService.MouseIconEnabled = previous.icon ~= false
+                    _G.__ESPPreviousMouseState = nil
+                else
+                    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+                    UserInputService.MouseIconEnabled = true
+                end
+            end
         end
         return Enum.ContextActionResult.Sink
     end,
@@ -2955,7 +3145,7 @@ UserInputService.InputEnded:Connect(
 -- UPDATE ESP
 --------------------------------------------------
 
-local function updateESP()
+updateESP = function()
 
 	local visibleColor =
 		getVisibleColor()
@@ -2967,12 +3157,23 @@ local function updateESP()
         if not model.Parent or not highlight.Parent then
             removeMobESP(model)
         else
-            highlight.Enabled = config.ESPEnabled and config.MobESPEnabled
+            local levelCache = mobLevelCache[model]
+            local now = os.clock()
+            if not levelCache or now - levelCache.checkedAt >= 1 then
+                levelCache = {level = getMobLevel(model), checkedAt = now}
+                mobLevelCache[model] = levelCache
+            end
+            local numericLevel = levelCache.level and tonumber(levelCache.level) or nil
+            local passesLevel = config.MobMinLevel <= 0
+                or (numericLevel ~= nil and numericLevel >= config.MobMinLevel)
+            local passesName = mobMatchesNameFilter(model)
+            local shouldShow = config.ESPEnabled and config.MobESPEnabled and passesLevel and passesName
+            highlight.Enabled = shouldShow
             highlight.FillColor = config.MobESPColor
             highlight.OutlineColor = PALETTE.blue2
             local tag = mobNameTags[model]
             if tag then
-                tag.Enabled = config.ESPEnabled and config.MobESPEnabled and config.NameESPEnabled
+                tag.Enabled = shouldShow and config.NameESPEnabled
                 local label = tag:FindFirstChildWhichIsA("TextLabel")
                 if label then updateMobLabel(model, label) end
             end
