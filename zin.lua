@@ -420,7 +420,10 @@ local function isPlayerCharacter(model)
     return false
 end
 
+local mobLevelCache = {}
+
 local function removeMobESP(model)
+    mobLevelCache[model] = nil
     if mobHighlights[model] then
         mobHighlights[model]:Destroy()
         mobHighlights[model] = nil
@@ -440,7 +443,32 @@ local MOB_NAME_HINTS = {
     "brontosaurus", "stego", "ankylo", "spino", "parasaur"
 }
 
+local function isIgnoredMobPartName(name)
+    local normalized = string.lower(tostring(name or ""))
+    -- Não cria ESP para modelos auxiliares do dinossauro, como Rig e Sela/Saddle.
+    return normalized == "rig"
+        or normalized == "sela"
+        or normalized == "saddle"
+        or normalized:match("[%s_%-]rig$") ~= nil
+        or normalized:match("[%s_%-]sela$") ~= nil
+        or normalized:match("[%s_%-]saddle$") ~= nil
+end
+
+local function getCleanMobName(name)
+    local cleaned = tostring(name or "")
+    cleaned = cleaned:gsub("[Rr][Ii][Gg]", "")
+    cleaned = cleaned:gsub("[Ss][Ee][Ll][Aa]", "")
+    cleaned = cleaned:gsub("[Ss][Aa][Dd][Dd][Ll][Ee]", "")
+    cleaned = cleaned:gsub("[%s_%-]+", " ")
+    cleaned = cleaned:gsub("^%s+", ""):gsub("%s+$", "")
+    return cleaned ~= "" and cleaned or "Dinossauro"
+end
+
 local function hasMobName(model)
+    -- Modelos auxiliares chamados Rig/Sela não são criaturas independentes.
+    if isIgnoredMobPartName(model.Name) then
+        return false
+    end
     -- Também verifica pastas/contêineres pais (ex.: Workspace.Dinosaurs.Model).
     local current = model
     while current and current ~= workspace do
@@ -462,11 +490,69 @@ local function getMobAdornee(model)
         or model:FindFirstChildWhichIsA("BasePart", true)
 end
 
+local function getMobLevel(model)
+    local keys = {"level", "lvl", "等级"}
+
+    -- Primeiro procura atributos diretamente no modelo e nos modelos internos.
+    local function readLevelFrom(instance)
+        for _, key in ipairs(keys) do
+            local value = instance:GetAttribute(key)
+            if value == nil then value = instance:GetAttribute(string.upper(key)) end
+            if value ~= nil and tostring(value) ~= "" then
+                return tostring(value):gsub("%.0$", "")
+            end
+        end
+
+        for _, child in ipairs(instance:GetChildren()) do
+            local childName = string.lower(child.Name)
+            if childName == "level" or childName == "lvl" then
+                if child:IsA("NumberValue") or child:IsA("IntValue") or child:IsA("StringValue") then
+                    return tostring(child.Value):gsub("%.0$", "")
+                end
+            end
+        end
+        return nil
+    end
+
+    local value = readLevelFrom(model)
+    if value then return value end
+
+    for _, descendant in ipairs(model:GetDescendants()) do
+        if descendant:IsA("Model") then
+            value = readLevelFrom(descendant)
+            if value then return value end
+        elseif descendant:IsA("NumberValue") or descendant:IsA("IntValue") or descendant:IsA("StringValue") then
+            local childName = string.lower(descendant.Name)
+            if childName == "level" or childName == "lvl" then
+                return tostring(descendant.Value):gsub("%.0$", "")
+            end
+        elseif descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+            local text = descendant.Text
+            local number = text:match("[Ll]evel%s*[:%.%-]?%s*(%d+)")
+                or text:match("[Ll]v%.?%s*(%d+)")
+            if number then return number end
+        end
+    end
+    return nil
+end
+
+local function updateMobLabel(model, label)
+    local now = os.clock()
+    local cached = mobLevelCache[model]
+    if not cached or now - cached.checkedAt >= 1 then
+        cached = {level = getMobLevel(model), checkedAt = now}
+        mobLevelCache[model] = cached
+    end
+    -- A etiqueta mostra somente o nome da criatura e seu nível, quando disponível.
+    local displayName = getCleanMobName(model.Name)
+    label.Text = cached.level and (displayName .. "  |  Lv. " .. cached.level) or displayName
+end
+
 local function registerMob(model)
     if not config.MobESPEnabled or not model or not model:IsA("Model") then
         return
     end
-    if isPlayerCharacter(model) or mobHighlights[model] then
+    if isPlayerCharacter(model) or mobHighlights[model] or isIgnoredMobPartName(model.Name) then
         return
     end
 
@@ -508,7 +594,7 @@ local function registerMob(model)
     local label = Instance.new("TextLabel")
     label.Size = UDim2.fromScale(1, 1)
     label.BackgroundTransparency = 1
-    label.Text = model.Name
+    updateMobLabel(model, label)
     label.TextColor3 = PALETTE.ally
     label.TextStrokeColor3 = PALETTE.navy0
     label.TextStrokeTransparency = 0.1
@@ -845,16 +931,16 @@ local main =
 
 main.Size =
 	UDim2.fromOffset(
-		600,
+		370,
 		700
 	)
 
 main.Position =
 	UDim2.new(
 		0.5,
-		-300,
+		-185,
 		0.5,
-		-350
+		-250
 	)
 
 main.BackgroundColor3 = PALETTE.navy0
@@ -881,78 +967,6 @@ mainStroke.Thickness = 1.2
 mainStroke.Transparency = 0.15
 mainStroke.Parent = main
 
--- Navegação lateral por categorias
-local pageNames = {"ESP", "AIMBOT", "MOVEMENT", "SPECTATOR"}
-local pages = {}
-local activePage = nil
-local tabButtons = {}
-
-local sidebar = Instance.new("Frame")
-sidebar.Name = "Sidebar"
-sidebar.Position = UDim2.fromOffset(10, 52)
-sidebar.Size = UDim2.fromOffset(118, 636)
-sidebar.BackgroundColor3 = PALETTE.violet0
-sidebar.BorderSizePixel = 0
-sidebar.Parent = main
-local sidebarCorner = Instance.new("UICorner")
-sidebarCorner.CornerRadius = UDim.new(0, 8)
-sidebarCorner.Parent = sidebar
-
-local content = Instance.new("Frame")
-content.Name = "CategoryContent"
-content.Position = UDim2.fromOffset(138, 52)
-content.Size = UDim2.fromOffset(450, 636)
-content.BackgroundColor3 = PALETTE.navy1
-content.BorderSizePixel = 0
-content.Parent = main
-local contentCorner = Instance.new("UICorner")
-contentCorner.CornerRadius = UDim.new(0, 8)
-contentCorner.Parent = content
-
-for index, pageName in ipairs(pageNames) do
-    local page = Instance.new("Frame")
-    page.Name = pageName .. "Page"
-    page.Size = UDim2.fromScale(1, 1)
-    page.BackgroundTransparency = 1
-    page.Visible = false
-    page.Parent = content
-    pages[pageName] = page
-
-    local tab = Instance.new("TextButton")
-    tab.Name = pageName .. "Tab"
-    tab.Position = UDim2.fromOffset(7, 10 + (index - 1) * 48)
-    tab.Size = UDim2.fromOffset(104, 40)
-    tab.BackgroundColor3 = PALETTE.navy1
-    tab.BorderSizePixel = 0
-    tab.Text = pageName
-    tab.TextColor3 = PALETTE.blue2
-    tab.Font = Enum.Font.GothamBold
-    tab.TextSize = 11
-    tab.Parent = sidebar
-    local tabCorner = Instance.new("UICorner")
-    tabCorner.CornerRadius = UDim.new(0, 6)
-    tabCorner.Parent = tab
-    tabButtons[pageName] = tab
-end
-
-local function showPage(pageName)
-    for name, page in pairs(pages) do
-        page.Visible = name == pageName
-        tabButtons[name].BackgroundColor3 =
-            name == pageName and PALETTE.violet2 or PALETTE.navy1
-        tabButtons[name].TextColor3 =
-            name == pageName and Color3.new(1, 1, 1) or PALETTE.blue2
-    end
-    activePage = pages[pageName]
-end
-
-for _, pageName in ipairs(pageNames) do
-    tabButtons[pageName].MouseButton1Click:Connect(function()
-        showPage(pageName)
-    end)
-end
-showPage("ESP")
-
 --------------------------------------------------
 -- TITLE
 --------------------------------------------------
@@ -978,7 +992,7 @@ title.BackgroundTransparency =
 	1
 
 title.Text =
-	"PLAYER TOOLS"
+	"Player ESP"
 
 title.TextColor3 = PALETTE.blue2
 
@@ -1038,7 +1052,7 @@ local function createLabel(
 		Enum.TextXAlignment.Left
 
 	object.Parent =
-		activePage
+		main
 
 	return object
 end
@@ -1085,7 +1099,7 @@ local function createToggle(
 		)
 
 	button.Parent =
-		activePage
+		main
 
 	local c =
 		Instance.new("UICorner")
@@ -1225,14 +1239,6 @@ mobButton.Position = UDim2.fromOffset(284, 50)
 mobButton.Size = UDim2.fromOffset(78, 32)
 mobButton.TextSize = 11
 
--- Distribui os controles nas respectivas categorias.
-aimButton.Parent = pages.AIMBOT
-aimButton.Position = UDim2.fromOffset(20, 50)
-aimButton.Size = UDim2.fromOffset(180, 34)
-mobButton.Position = UDim2.fromOffset(20, 96)
-espButton.Position = UDim2.fromOffset(20, 50)
-nameButton.Position = UDim2.fromOffset(196, 50)
-
 --------------------------------------------------
 -- AJUSTAR OS 3 BOTÕES NA MESMA LINHA
 --------------------------------------------------
@@ -1267,7 +1273,7 @@ noclipButton.BorderSizePixel = 0
 noclipButton.Font = Enum.Font.GothamBold
 noclipButton.TextSize = 11
 noclipButton.TextColor3 = Color3.new(1, 1, 1)
-noclipButton.Parent = pages.MOVEMENT
+noclipButton.Parent = main
 
 local noclipCorner =
 	Instance.new("UICorner")
@@ -1349,7 +1355,7 @@ local function createHueSlider(
 		0
 
 	bar.Parent =
-		activePage
+		main
 
 	local gradient =
 		Instance.new("UIGradient")
@@ -1509,11 +1515,11 @@ end
 
 createLabel(
 	"Cor - jogador visível",
-	145
+	100
 )
 
 createHueSlider(
-	173,
+	128,
 	config.VisibleHue,
 
 	function(value)
@@ -1528,11 +1534,11 @@ createHueSlider(
 
 createLabel(
 	"Cor - atrás da parede",
-	210
+	165
 )
 
 createHueSlider(
-	238,
+	193,
 	config.HiddenHue,
 
 	function(value)
@@ -1589,7 +1595,7 @@ local function createSlider(
 		0
 
 	bar.Parent =
-		activePage
+		main
 
 	local percentage =
 		(defaultValue - minValue)
@@ -1748,7 +1754,7 @@ end
 
 createSlider(
 	"Preenchimento",
-	280,
+	230,
 	0,
 	1,
 	config.FillIntensity,
@@ -1769,7 +1775,6 @@ createSlider(
 -- FOV
 --------------------------------------------------
 
-activePage = pages.AIMBOT
 createSlider(
 	"FOV",
 	295,
@@ -1824,7 +1829,6 @@ createSlider(
 -- HINT
 --------------------------------------------------
 
-activePage = pages.ESP
 local hint =
 	createLabel(
 		"INSERT = menu | RMB = aimbot",
@@ -1852,8 +1856,6 @@ local PIP_WORLD_REFRESH = 0.75
 -- SPECTATOR UI - MESMO GUI
 --------------------------------------------------
 
-activePage = pages.SPECTATOR
-
 local spectatorSection =
 	Instance.new("TextLabel")
 
@@ -1868,7 +1870,7 @@ spectatorSection.Size =
 spectatorSection.Position =
 	UDim2.fromOffset(
 		20,
-		20
+		470
 	)
 
 spectatorSection.BackgroundTransparency = 1
@@ -1877,7 +1879,7 @@ spectatorSection.TextColor3 = PALETTE.blue2
 spectatorSection.Font = Enum.Font.GothamBold
 spectatorSection.TextSize = 13
 spectatorSection.TextXAlignment = Enum.TextXAlignment.Left
-spectatorSection.Parent = pages.SPECTATOR
+spectatorSection.Parent = main
 
 local spectatorTargetLabel =
 	Instance.new("TextLabel")
@@ -1893,7 +1895,7 @@ spectatorTargetLabel.Size =
 spectatorTargetLabel.Position =
 	UDim2.fromOffset(
 		20,
-		48
+		495
 	)
 
 spectatorTargetLabel.BackgroundTransparency = 1
@@ -1901,7 +1903,7 @@ spectatorTargetLabel.Text = "Nenhum jogador"
 spectatorTargetLabel.TextColor3 = PALETTE.violet4
 spectatorTargetLabel.Font = Enum.Font.GothamBold
 spectatorTargetLabel.TextSize = 13
-spectatorTargetLabel.Parent = pages.SPECTATOR
+spectatorTargetLabel.Parent = main
 
 local function createSpectatorButton(
 	textValue,
@@ -1933,7 +1935,7 @@ local function createSpectatorButton(
 	button.TextColor3 = Color3.new(1, 1, 1)
 	button.Font = Enum.Font.GothamBold
 	button.TextSize = 12
-	button.Parent = pages.SPECTATOR
+	button.Parent = main
 
 	local buttonCorner =
 		Instance.new("UICorner")
@@ -1951,7 +1953,7 @@ local spectatorPreviousButton =
 	createSpectatorButton(
 		"<",
 		20,
-		90,
+		530,
 		50,
 		32
 	)
@@ -1960,16 +1962,16 @@ local spectatorStartButton =
 	createSpectatorButton(
 		"SPECTATE",
 		80,
-		90,
-		250,
+		530,
+		200,
 		32
 	)
 
 local spectatorNextButton =
 	createSpectatorButton(
 		">",
-		340,
-		90,
+		290,
+		530,
 		50,
 		32
 	)
@@ -1978,8 +1980,8 @@ local spectatorModeButton =
 	createSpectatorButton(
 		"MODO: TELA CHEIA",
 		20,
-		135,
-		370,
+		572,
+		320,
 		32
 	)
 
@@ -1987,8 +1989,8 @@ local spectatorStopButton =
 	createSpectatorButton(
 		"STOP / VOLTAR",
 		20,
-		177,
-		370,
+		614,
+		320,
 		32
 	)
 
@@ -2798,7 +2800,7 @@ UserInputService.InputBegan:Connect(
 	function(input, processed)
 
 		if input.KeyCode ==
-			Enum.KeyCode.Insert
+			Enum.KeyCode.RightShift
 		then
 
 			main.Visible =
@@ -2935,6 +2937,8 @@ local function updateESP()
             local tag = mobNameTags[model]
             if tag then
                 tag.Enabled = config.ESPEnabled and config.MobESPEnabled and config.NameESPEnabled
+                local label = tag:FindFirstChildWhichIsA("TextLabel")
+                if label then updateMobLabel(model, label) end
             end
         end
     end
