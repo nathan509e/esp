@@ -8,6 +8,25 @@ local playerGui = localPlayer:WaitForChild("PlayerGui")
 local camera = workspace.CurrentCamera
 
 --------------------------------------------------
+-- PALETA HUD (baseada na imagem enviada)
+--------------------------------------------------
+
+local PALETTE = {
+    navy0 = Color3.fromRGB(4, 11, 27),       -- #040B1B
+    navy1 = Color3.fromRGB(13, 30, 65),      -- #0D1E41
+    blue0 = Color3.fromRGB(37, 61, 112),     -- #253D70
+    blue1 = Color3.fromRGB(62, 90, 150),     -- #3E5A96
+    blue2 = Color3.fromRGB(105, 135, 201),   -- #6987C9
+    violet0 = Color3.fromRGB(5, 6, 28),      -- #05061C
+    violet1 = Color3.fromRGB(16, 19, 68),    -- #101344
+    violet2 = Color3.fromRGB(42, 45, 117),   -- #2A2D75
+    violet3 = Color3.fromRGB(69, 73, 156),   -- #45499C
+    violet4 = Color3.fromRGB(111, 116, 205), -- #6F74CD
+    ally = Color3.fromRGB(99, 154, 197),     -- #639AC5
+    mob = Color3.fromRGB(32, 75, 108),       -- #204B6C
+}
+
+--------------------------------------------------
 -- CONFIG
 --------------------------------------------------
 
@@ -20,7 +39,9 @@ local config = {
 
 	VisibleHue = 0.33,
 	HiddenHue = 0,
-	AllyColor = Color3.fromRGB(100, 200, 255),
+	AllyColor = PALETTE.ally,
+    MobESPEnabled = true,
+    MobESPColor = PALETTE.mob,
 
 	FillIntensity = 0.35,
 	OutlineTransparency = 0,
@@ -50,7 +71,7 @@ local config = {
 --------------------------------------------------
 
 local highlights = {}
-local nameTags = {}
+local nameTags = {}\nlocal mobHighlights = {}\nlocal mobNameTags = {}
 
 local noclipConnection = nil
 local originalCollision = {}
@@ -384,6 +405,126 @@ local function removeHighlight(player)
 end
 
 --------------------------------------------------
+-- DINOSAUR / MOB ESP
+-- Detecta NPCs que tenham um Humanoid dentro do Model.
+--------------------------------------------------
+
+local function isPlayerCharacter(model)
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player.Character == model then
+            return true
+        end
+    end
+    return false
+end
+
+local function removeMobESP(model)
+    if mobHighlights[model] then
+        mobHighlights[model]:Destroy()
+        mobHighlights[model] = nil
+    end
+    if mobNameTags[model] then
+        mobNameTags[model]:Destroy()
+        mobNameTags[model] = nil
+    end
+end
+
+local function registerMob(model)
+    if not config.MobESPEnabled or not model or not model:IsA("Model") then
+        return
+    end
+    if isPlayerCharacter(model) or mobHighlights[model] then
+        return
+    end
+
+    local humanoid = model:FindFirstChildWhichIsA("Humanoid", true)
+    if not humanoid or humanoid.Health <= 0 then
+        return
+    end
+
+    local adornee = model:FindFirstChild("Head", true)
+        or model:FindFirstChild("HumanoidRootPart", true)
+        or model.PrimaryPart
+    if not adornee then
+        return
+    end
+
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "MobESP"
+    highlight.Adornee = model
+    highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.FillColor = config.MobESPColor
+    highlight.OutlineColor = PALETTE.blue2
+    highlight.FillTransparency = 0.58
+    highlight.OutlineTransparency = 0
+    highlight.Enabled = config.ESPEnabled and config.MobESPEnabled
+    highlight.Parent = model
+    mobHighlights[model] = highlight
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "MobNameESP"
+    billboard.Adornee = adornee
+    billboard.Size = UDim2.fromOffset(190, 30)
+    billboard.StudsOffset = Vector3.new(0, 2.5, 0)
+    billboard.AlwaysOnTop = true
+    billboard.MaxDistance = 2500
+    billboard.Enabled = config.ESPEnabled and config.MobESPEnabled and config.NameESPEnabled
+    billboard.Parent = playerGui
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.fromScale(1, 1)
+    label.BackgroundTransparency = 1
+    label.Text = model.Name
+    label.TextColor3 = PALETTE.ally
+    label.TextStrokeColor3 = PALETTE.navy0
+    label.TextStrokeTransparency = 0.1
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 13
+    label.Parent = billboard
+    mobNameTags[model] = billboard
+
+    model.AncestryChanged:Connect(function(_, parent)
+        if not parent then
+            removeMobESP(model)
+        end
+    end)
+end
+
+local mobScanAccumulator = 0
+local function scanMobs(dt)
+    mobScanAccumulator += dt
+    if mobScanAccumulator < 1.25 then
+        return
+    end
+    mobScanAccumulator = 0
+
+    if not config.MobESPEnabled then
+        for model in pairs(mobHighlights) do
+            removeMobESP(model)
+        end
+        return
+    end
+
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("Model") then
+            registerMob(obj)
+        end
+    end
+
+    for model, highlight in pairs(mobHighlights) do
+        if not model.Parent or not highlight.Parent then
+            removeMobESP(model)
+        else
+            highlight.Enabled = config.ESPEnabled and config.MobESPEnabled
+            local tag = mobNameTags[model]
+            if tag then
+                tag.Enabled = config.ESPEnabled and config.MobESPEnabled and config.NameESPEnabled
+            end
+        end
+    end
+end
+
+--------------------------------------------------
 -- CHARACTER VALIDATION
 --------------------------------------------------
 
@@ -665,12 +806,7 @@ main.Position =
 		-250
 	)
 
-main.BackgroundColor3 =
-	Color3.fromRGB(
-		20,
-		20,
-		24
-	)
+main.BackgroundColor3 = PALETTE.navy0
 
 main.BorderSizePixel = 0
 
@@ -687,6 +823,12 @@ corner.CornerRadius =
 
 corner.Parent =
 	main
+
+local mainStroke = Instance.new("UIStroke")
+mainStroke.Color = PALETTE.blue0
+mainStroke.Thickness = 1.2
+mainStroke.Transparency = 0.15
+mainStroke.Parent = main
 
 --------------------------------------------------
 -- TITLE
@@ -715,12 +857,7 @@ title.BackgroundTransparency =
 title.Text =
 	"Player ESP"
 
-title.TextColor3 =
-	Color3.new(
-		1,
-		1,
-		1
-	)
+title.TextColor3 = PALETTE.blue2
 
 title.TextSize =
 	18
@@ -766,12 +903,7 @@ local function createLabel(
 	object.Text =
 		text
 
-	object.TextColor3 =
-		Color3.fromRGB(
-			220,
-			220,
-			220
-		)
+	object.TextColor3 = PALETTE.blue2
 
 	object.Font =
 		Enum.Font.Gotham
@@ -857,17 +989,7 @@ local function createToggle(
 			)
 
 		button.BackgroundColor3 =
-			enabled
-			and Color3.fromRGB(
-				40,
-				150,
-				80
-			)
-			or Color3.fromRGB(
-				150,
-				50,
-				50
-			)
+			enabled and PALETTE.blue1 or PALETTE.navy1
 	end
 
 	button.MouseButton1Click:Connect(
@@ -948,20 +1070,47 @@ local nameButton, setNameButton =
 					billboard.Enabled = value
 				end
 			end
+
+            for _, billboard in pairs(mobNameTags) do
+                if billboard and billboard.Parent then
+                    billboard.Enabled = value and config.ESPEnabled and config.MobESPEnabled
+                end
+            end
 		end
 	)
+
+--------------------------------------------------
+-- DINOSAUR / MOB ESP TOGGLE
+--------------------------------------------------
+
+local mobButton, setMobButton = createToggle(
+    "DINOS",
+    20,
+    function(value)
+        config.MobESPEnabled = value
+        if not value then
+            for model in pairs(mobHighlights) do
+                removeMobESP(model)
+            end
+        end
+    end
+)
+
+mobButton.Position = UDim2.fromOffset(284, 50)
+mobButton.Size = UDim2.fromOffset(78, 32)
+mobButton.TextSize = 11
 
 --------------------------------------------------
 -- AJUSTAR OS 3 BOTÕES NA MESMA LINHA
 --------------------------------------------------
 
-espButton.Size = UDim2.fromOffset(100, 32)
-aimButton.Size = UDim2.fromOffset(100, 32)
-nameButton.Size = UDim2.fromOffset(100, 32)
+espButton.Size = UDim2.fromOffset(78, 32)
+aimButton.Size = UDim2.fromOffset(78, 32)
+nameButton.Size = UDim2.fromOffset(78, 32)
 
 espButton.Position = UDim2.fromOffset(20, 50)
-aimButton.Position = UDim2.fromOffset(132, 50)
-nameButton.Position = UDim2.fromOffset(244, 50)
+aimButton.Position = UDim2.fromOffset(108, 50)
+nameButton.Position = UDim2.fromOffset(196, 50)
 
 --------------------------------------------------
 -- NOCLIP TOGGLE
@@ -1002,23 +1151,13 @@ local function updateNoclipButton()
 
 		noclipButton.Text = "NOCLIP ON"
 
-		noclipButton.BackgroundColor3 =
-			Color3.fromRGB(
-				40,
-				150,
-				80
-			)
+		noclipButton.BackgroundColor3 = PALETTE.blue1
 
 	else
 
 		noclipButton.Text = "NOCLIP OFF"
 
-		noclipButton.BackgroundColor3 =
-			Color3.fromRGB(
-				150,
-				50,
-				50
-			)
+		noclipButton.BackgroundColor3 = PALETTE.navy1
 	end
 end
 
@@ -1044,6 +1183,7 @@ config.AimbotEnabled = false
 setESPButton(true)
 setAimButton(false)
 setNameButton(true)
+setMobButton(true)
 
 --------------------------------------------------
 -- HUE SLIDER
@@ -1556,12 +1696,7 @@ local hint =
 		435
 	)
 
-hint.TextColor3 =
-	Color3.fromRGB(
-		140,
-		140,
-		150
-	)
+hint.TextColor3 = PALETTE.violet4
 
 
 --------------------------------------------------
@@ -1601,7 +1736,7 @@ spectatorSection.Position =
 
 spectatorSection.BackgroundTransparency = 1
 spectatorSection.Text = "SPECTATOR / TARGET CAMERA"
-spectatorSection.TextColor3 = Color3.fromRGB(220, 220, 220)
+spectatorSection.TextColor3 = PALETTE.blue2
 spectatorSection.Font = Enum.Font.GothamBold
 spectatorSection.TextSize = 13
 spectatorSection.TextXAlignment = Enum.TextXAlignment.Left
@@ -1626,7 +1761,7 @@ spectatorTargetLabel.Position =
 
 spectatorTargetLabel.BackgroundTransparency = 1
 spectatorTargetLabel.Text = "Nenhum jogador"
-spectatorTargetLabel.TextColor3 = Color3.fromRGB(200, 200, 205)
+spectatorTargetLabel.TextColor3 = PALETTE.violet4
 spectatorTargetLabel.Font = Enum.Font.GothamBold
 spectatorTargetLabel.TextSize = 13
 spectatorTargetLabel.Parent = main
@@ -1654,12 +1789,7 @@ local function createSpectatorButton(
 			y
 		)
 
-	button.BackgroundColor3 =
-		Color3.fromRGB(
-			45,
-			45,
-			55
-		)
+	button.BackgroundColor3 = PALETTE.blue0
 
 	button.BorderSizePixel = 0
 	button.Text = textValue
@@ -2658,6 +2788,20 @@ local function updateESP()
 	local hiddenColor =
 		getHiddenColor()
 
+	for model, highlight in pairs(mobHighlights) do
+        if not model.Parent or not highlight.Parent then
+            removeMobESP(model)
+        else
+            highlight.Enabled = config.ESPEnabled and config.MobESPEnabled
+            highlight.FillColor = config.MobESPColor
+            highlight.OutlineColor = PALETTE.blue2
+            local tag = mobNameTags[model]
+            if tag then
+                tag.Enabled = config.ESPEnabled and config.MobESPEnabled and config.NameESPEnabled
+            end
+        end
+    end
+
 	for player, highlight in pairs(
 		highlights
 	) do
@@ -2710,6 +2854,8 @@ RunService:BindToRenderStep(
 		updateAimbot(dt, main.Visible)
 
 		espAccumulator += dt
+        scanMobs(dt)
+
 		if espAccumulator >= config.ESPUpdateInterval then
 			espAccumulator = 0
 			updateESP()
