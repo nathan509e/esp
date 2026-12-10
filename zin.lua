@@ -1,6 +1,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local ContextActionService = game:GetService("ContextActionService")
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
@@ -443,33 +444,40 @@ local MOB_NAME_HINTS = {
     "brontosaurus", "stego", "ankylo", "spino", "parasaur"
 }
 
+local function normalizeMobToken(name)
+    return string.lower(tostring(name or "")):gsub("[^%w]", "")
+end
+
 local function isIgnoredMobPartName(name)
-    local normalized = string.lower(tostring(name or ""))
-    -- Não cria ESP para modelos auxiliares do dinossauro, como Rig e Sela/Saddle.
-    return normalized == "rig"
-        or normalized == "sela"
-        or normalized == "saddle"
-        or normalized:match("[%s_%-]rig$") ~= nil
-        or normalized:match("[%s_%-]sela$") ~= nil
-        or normalized:match("[%s_%-]saddle$") ~= nil
+    -- Ignora modelos cujo nome é formado apenas por identificadores auxiliares,
+    -- inclusive combinações como "Gate Rig Sela".
+    local words = string.lower(tostring(name or "")):gsub("[^%w]+", " ")
+    local found = false
+    for word in words:gmatch("%S+") do
+        found = true
+        if word ~= "gate" and word ~= "rig" and word ~= "sela" and word ~= "saddle" then
+            return false
+        end
+    end
+    return found
 end
 
 local function getCleanMobName(name)
     local cleaned = tostring(name or "")
-    cleaned = cleaned:gsub("[Rr][Ii][Gg]", "")
-    cleaned = cleaned:gsub("[Ss][Ee][Ll][Aa]", "")
-    cleaned = cleaned:gsub("[Ss][Aa][Dd][Dd][Ll][Ee]", "")
+    -- Remove palavras auxiliares completas, sem alterar palavras como "Alligator".
+    cleaned = cleaned:gsub("[Gg][Aa][Tt][Ee]", " ")
+    cleaned = cleaned:gsub("[Rr][Ii][Gg]", " ")
+    cleaned = cleaned:gsub("[Ss][Ee][Ll][Aa]", " ")
+    cleaned = cleaned:gsub("[Ss][Aa][Dd][Dd][Ll][Ee]", " ")
     cleaned = cleaned:gsub("[%s_%-]+", " ")
     cleaned = cleaned:gsub("^%s+", ""):gsub("%s+$", "")
     return cleaned ~= "" and cleaned or "Dinossauro"
 end
 
 local function hasMobName(model)
-    -- Modelos auxiliares chamados Rig/Sela não são criaturas independentes.
     if isIgnoredMobPartName(model.Name) then
         return false
     end
-    -- Também verifica pastas/contêineres pais (ex.: Workspace.Dinosaurs.Model).
     local current = model
     while current and current ~= workspace do
         local name = string.lower(current.Name)
@@ -491,45 +499,63 @@ local function getMobAdornee(model)
 end
 
 local function getMobLevel(model)
-    local keys = {"level", "lvl", "等级"}
+    local function cleanLevel(value)
+        if value == nil then return nil end
+        local textValue = tostring(value)
+        local number = textValue:match("%d+")
+        return number
+    end
 
-    -- Primeiro procura atributos diretamente no modelo e nos modelos internos.
-    local function readLevelFrom(instance)
-        for _, key in ipairs(keys) do
-            local value = instance:GetAttribute(key)
-            if value == nil then value = instance:GetAttribute(string.upper(key)) end
-            if value ~= nil and tostring(value) ~= "" then
-                return tostring(value):gsub("%.0$", "")
+    local function readInstance(instance)
+        -- Atributos: aceita Level, level, Lvl, DinoLevel e variações.
+        local ok, attributes = pcall(function()
+            return instance:GetAttributes()
+        end)
+        if ok and attributes then
+            for attributeName, attributeValue in pairs(attributes) do
+                local key = string.lower(tostring(attributeName))
+                if string.find(key, "level", 1, true)
+                    or key == "lvl"
+                    or string.find(key, "dino_lvl", 1, true)
+                then
+                    local result = cleanLevel(attributeValue)
+                    if result then return result end
+                end
             end
         end
 
+        -- Values filhos diretos com nomes contendo level/lvl.
         for _, child in ipairs(instance:GetChildren()) do
-            local childName = string.lower(child.Name)
-            if childName == "level" or childName == "lvl" then
+            local key = string.lower(child.Name)
+            if string.find(key, "level", 1, true) or key == "lvl" or string.find(key, "lvl", 1, true) then
                 if child:IsA("NumberValue") or child:IsA("IntValue") or child:IsA("StringValue") then
-                    return tostring(child.Value):gsub("%.0$", "")
+                    local result = cleanLevel(child.Value)
+                    if result then return result end
                 end
             end
         end
         return nil
     end
 
-    local value = readLevelFrom(model)
-    if value then return value end
+    local result = readInstance(model)
+    if result then return result end
 
     for _, descendant in ipairs(model:GetDescendants()) do
-        if descendant:IsA("Model") then
-            value = readLevelFrom(descendant)
-            if value then return value end
-        elseif descendant:IsA("NumberValue") or descendant:IsA("IntValue") or descendant:IsA("StringValue") then
-            local childName = string.lower(descendant.Name)
-            if childName == "level" or childName == "lvl" then
-                return tostring(descendant.Value):gsub("%.0$", "")
-            end
-        elseif descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
-            local text = descendant.Text
-            local number = text:match("[Ll]evel%s*[:%.%-]?%s*(%d+)")
-                or text:match("[Ll]v%.?%s*(%d+)")
+        result = readInstance(descendant)
+        if result then return result end
+
+        if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+            local textValue = descendant.Text or ""
+            local number = textValue:match("[Ll]evel%s*[:%.%-]?%s*(%d+)")
+                or textValue:match("[Ll]vl?%.?%s*(%d+)")
+                or textValue:match("[Nn][Vv]%s*(%d+)")
+            if number then return number end
+        end
+
+        -- Alguns jogos colocam o nível no nome do objeto, ex.: "Level_42".
+        local objectName = string.lower(descendant.Name)
+        if string.find(objectName, "level", 1, true) or objectName:match("^lvl") then
+            local number = descendant.Name:match("(%d+)")
             if number then return number end
         end
     end
@@ -2796,16 +2822,26 @@ fovStroke.Parent =
 main.Visible =
 	false
 
+-- Bind de alta prioridade: evita que o RightShift seja consumido por outros controles.
+pcall(function()
+    ContextActionService:UnbindAction("ToggleESPSettingsRightShift")
+end)
+
+ContextActionService:BindActionAtPriority(
+    "ToggleESPSettingsRightShift",
+    function(_, inputState)
+        if inputState == Enum.UserInputState.Begin then
+            main.Visible = not main.Visible
+        end
+        return Enum.ContextActionResult.Sink
+    end,
+    false,
+    3000,
+    Enum.KeyCode.RightShift
+)
+
 UserInputService.InputBegan:Connect(
 	function(input, processed)
-
-		if input.KeyCode ==
-			Enum.KeyCode.RightShift
-		then
-
-			main.Visible =
-				not main.Visible
-		end
 
 		if not processed
 			and input.KeyCode ==
