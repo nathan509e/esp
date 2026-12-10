@@ -261,33 +261,95 @@ local function findHealthSource(model)
         end
     end
 
-    -- Suporte a criaturas customizadas que exponham Health/MaxHealth
-    -- como atributos ou ValueObjects no próprio modelo/descendentes.
-    local function readNumber(instance, names)
-        for _, wanted in ipairs(names) do
-            local attr = instance:GetAttribute(wanted)
-            if typeof(attr) == "number" then return attr end
-        end
-        for _, child in ipairs(instance:GetDescendants()) do
-            for _, wanted in ipairs(names) do
-                if string.lower(child.Name) == string.lower(wanted)
-                    and (child:IsA("NumberValue") or child:IsA("IntValue")) then
+    -- PRIMAL pode expor os pontos de vida em atributos ou ValueObjects
+    -- com nomes diferentes. Procura nomes comuns sem assumir uma API específica.
+    local healthNames = {"health", "hp", "currenthealth", "currenthp", "healthcurrent", "hitpoints", "currenthitpoints", "dinohealth"}
+    local maxNames = {"maxhealth", "maxhp", "healthmax", "maxhitpoints", "hitpointsmax", "dinohealthmax"}
+
+    local function readNumber(names)
+        local wanted = {}
+        for _, name in ipairs(names) do wanted[name] = true end
+        local function readFrom(instance)
+            local ok, attributes = pcall(function() return instance:GetAttributes() end)
+            if ok and attributes then
+                for key, value in pairs(attributes) do
+                    local normalized = string.lower(tostring(key)):gsub("[^%w]", "")
+                    if wanted[normalized] and typeof(value) == "number" then return value end
+                end
+            end
+            for _, child in ipairs(instance:GetChildren()) do
+                local normalized = string.lower(child.Name):gsub("[^%w]", "")
+                if wanted[normalized] and (child:IsA("NumberValue") or child:IsA("IntValue")) then
                     return child.Value
                 end
             end
+            return nil
+        end
+        local value = readFrom(model)
+        if value ~= nil then return value end
+        for _, descendant in ipairs(model:GetDescendants()) do
+            value = readFrom(descendant)
+            if value ~= nil then return value end
         end
         return nil
     end
 
-    local health = readNumber(model, {"Health", "HP", "CurrentHealth"})
-    local maxHealth = readNumber(model, {"MaxHealth", "MaxHP", "HealthMax"})
-    if health ~= nil and maxHealth ~= nil and maxHealth > 0 then
+    local current = readNumber(healthNames)
+    local maximum = readNumber(maxNames)
+    if current ~= nil and maximum ~= nil and maximum > 0 then
         return function()
-            return readNumber(model, {"Health", "HP", "CurrentHealth"}) or health,
-                readNumber(model, {"MaxHealth", "MaxHP", "HealthMax"}) or maxHealth
+            return readNumber(healthNames) or current, readNumber(maxNames) or maximum
         end
     end
     return nil
+end
+
+-- Sleepers continuam podendo receber ESP/nome, mas nunca recebem barra de vida.
+local function isSleepingMob(model)
+    local current = model
+    while current and current ~= workspace do
+        local normalizedName = string.lower(tostring(current.Name)):gsub("[^%w]", "")
+        if normalizedName:find("sleeping", 1, true) or normalizedName:find("asleep", 1, true) then
+            return true
+        end
+        local ok, attributes = pcall(function() return current:GetAttributes() end)
+        if ok and attributes then
+            for key, value in pairs(attributes) do
+                local normalizedKey = string.lower(tostring(key)):gsub("[^%w]", "")
+                local normalizedValue = string.lower(tostring(value))
+                if (normalizedKey:find("sleep", 1, true) or normalizedKey:find("asleep", 1, true))
+                    and (value == true or normalizedValue == "sleeping" or normalizedValue == "asleep") then
+                    return true
+                end
+                if (normalizedKey == "state" or normalizedKey == "status")
+                    and (normalizedValue:find("sleep", 1, true) or normalizedValue == "asleep") then
+                    return true
+                end
+            end
+        end
+        for _, child in ipairs(current:GetDescendants()) do
+            local childName = string.lower(child.Name):gsub("[^%w]", "")
+            if child:IsA("BoolValue") and (childName:find("sleep", 1, true) or childName:find("asleep", 1, true)) and child.Value then
+                return true
+            end
+            local statusText = ""
+            if child:IsA("StringValue") then
+                statusText = tostring(child.Value)
+            elseif child:IsA("TextLabel") or child:IsA("TextButton") then
+                statusText = tostring(child.Text)
+            end
+            statusText = string.lower(statusText)
+            if (childName:find("sleep", 1, true) or childName:find("asleep", 1, true))
+                and (statusText:find("sleep", 1, true) or statusText:find("asleep", 1, true)) then
+                return true
+            end
+            if statusText:find("sleeping", 1, true) or statusText:find("asleep", 1, true) then
+                return true
+            end
+        end
+        current = current.Parent
+    end
+    return false
 end
 
 local function createVerticalHealthBar(model, targetTable, adornee)
@@ -347,6 +409,7 @@ local function createVerticalHealthBar(model, targetTable, adornee)
             return
         end
         local ratio = math.clamp(current / maximum, 0, 1)
+        billboard:SetAttribute("HealthRatio", ratio)
         fill.Size = UDim2.fromScale(1, ratio)
         fill.BackgroundColor3 = Color3.fromRGB(235, 65, 65):Lerp(
             Color3.fromRGB(55, 220, 85), math.clamp((ratio - 0.15) / 0.85, 0, 1)
@@ -792,7 +855,9 @@ local function registerMob(model)
     local healthAdornee = model:FindFirstChild("HumanoidRootPart", true)
         or model.PrimaryPart
         or adornee
-    mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
+    if not isSleepingMob(model) then
+        mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
+    end
 
     model.AncestryChanged:Connect(function(_, parent)
         if not parent then removeMobESP(model) end
@@ -3279,6 +3344,106 @@ UserInputService.InputEnded:Connect(
 )
 
 --------------------------------------------------
+-- ABAS DO HUD: JOGADORES / DINOS
+--------------------------------------------------
+
+-- Aumenta um pouco o painel para dar espaço às abas e evita sobreposição.
+main.Size = UDim2.fromOffset(370, 740)
+main.Position = UDim2.new(0.5, -185, 0.5, -370)
+
+local playerPage = Instance.new("Frame")
+playerPage.Name = "PlayerESPPage"
+playerPage.BackgroundTransparency = 1
+playerPage.Position = UDim2.fromOffset(0, 0)
+playerPage.Size = UDim2.fromScale(1, 1)
+playerPage.Parent = main
+
+local dinoPage = Instance.new("Frame")
+dinoPage.Name = "DinoESPPage"
+dinoPage.BackgroundTransparency = 1
+dinoPage.Position = UDim2.fromOffset(0, 0)
+dinoPage.Size = UDim2.fromScale(1, 1)
+dinoPage.Visible = false
+dinoPage.Parent = main
+
+local dinoObjects = {
+    [mobButton] = true,
+    [levelLabel] = true,
+    [levelBox] = true,
+    [dinoNameLabel] = true,
+    [dinoNameBox] = true,
+    [dinoSelectButton] = true,
+    [dinoOptionsFrame] = true,
+}
+
+local titleObject = title
+local noclipObject = noclipButton
+for _, child in ipairs(main:GetChildren()) do
+    if child ~= playerPage and child ~= dinoPage and child ~= titleObject and child ~= noclipObject then
+        if dinoObjects[child] then
+            child.Parent = dinoPage
+        else
+            child.Parent = playerPage
+            if child:IsA("GuiObject") then
+                child.Position = UDim2.new(child.Position.X.Scale, child.Position.X.Offset,
+                    child.Position.Y.Scale, child.Position.Y.Offset + 44)
+            end
+        end
+    end
+end
+
+-- Reposiciona os controles de dinossauros em uma coluna organizada.
+mobButton.Position = UDim2.fromOffset(20, 100)
+mobButton.Size = UDim2.fromOffset(150, 34)
+mobButton.TextSize = 13
+levelLabel.Position = UDim2.fromOffset(20, 158)
+levelLabel.Size = UDim2.fromOffset(220, 22)
+levelBox.Position = UDim2.fromOffset(250, 154)
+levelBox.Size = UDim2.fromOffset(90, 30)
+dinoNameLabel.Position = UDim2.fromOffset(20, 210)
+dinoNameLabel.Size = UDim2.fromOffset(220, 22)
+dinoNameBox.Position = UDim2.fromOffset(20, 242)
+dinoNameBox.Size = UDim2.fromOffset(210, 32)
+dinoSelectButton.Position = UDim2.fromOffset(240, 242)
+dinoSelectButton.Size = UDim2.fromOffset(100, 32)
+dinoOptionsFrame.Position = UDim2.fromOffset(240, 278)
+dinoOptionsFrame.Size = UDim2.fromOffset(100, 0)
+
+local function makeTab(text, x)
+    local button = Instance.new("TextButton")
+    button.Name = text .. "Tab"
+    button.Position = UDim2.fromOffset(x, 44)
+    button.Size = UDim2.fromOffset(158, 30)
+    button.BackgroundColor3 = PALETTE.navy1
+    button.BorderSizePixel = 0
+    button.Font = Enum.Font.GothamBold
+    button.TextSize = 12
+    button.TextColor3 = Color3.new(1, 1, 1)
+    button.Text = text
+    button.Parent = main
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = button
+    return button
+end
+
+local playersTab = makeTab("JOGADORES", 20)
+local dinosTab = makeTab("DINOS", 192)
+
+local function selectHUDTab(which)
+    local showDinos = which == "DINOS"
+    playerPage.Visible = not showDinos
+    dinoPage.Visible = showDinos
+    playersTab.BackgroundColor3 = showDinos and PALETTE.navy1 or PALETTE.blue1
+    dinosTab.BackgroundColor3 = showDinos and PALETTE.blue1 or PALETTE.navy1
+    title.Text = showDinos and "Dinosaur ESP" or "Player ESP"
+end
+
+playersTab.MouseButton1Click:Connect(function() selectHUDTab("JOGADORES") end)
+dinosTab.MouseButton1Click:Connect(function() selectHUDTab("DINOS") end)
+selectHUDTab("JOGADORES")
+
+--------------------------------------------------
 -- UPDATE ESP
 --------------------------------------------------
 
@@ -3306,10 +3471,24 @@ updateESP = function()
             local passesName = mobMatchesNameFilter(model)
             local shouldShow = config.ESPEnabled and config.MobESPEnabled and passesLevel and passesName
             highlight.Enabled = shouldShow
+            local sleeping = isSleepingMob(model)
             local mobBar = mobHealthBars[model]
-            if mobBar then mobBar.Enabled = shouldShow end
-            local refreshMobHealth = mobHealthRefresh[model]
-            if refreshMobHealth then refreshMobHealth() end
+            if sleeping then
+                if mobBar then mobBar.Enabled = false end
+            else
+                if not mobBar then
+                    local healthAdornee = model:FindFirstChild("HumanoidRootPart", true)
+                        or model.PrimaryPart or getMobAdornee(model)
+                    mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
+                    mobBar = mobHealthBars[model]
+                end
+                local refreshMobHealth = mobHealthRefresh[model]
+                if refreshMobHealth then refreshMobHealth() end
+                if mobBar then
+                    local ratio = mobBar:GetAttribute("HealthRatio") or 0
+                    mobBar.Enabled = shouldShow and ratio > 0
+                end
+            end
             highlight.FillColor = config.MobESPColor
             highlight.OutlineColor = PALETTE.blue2
             local tag = mobNameTags[model]
