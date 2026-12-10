@@ -3731,13 +3731,11 @@ RunService:BindToRenderStep(
 
 local AUTO_ARMOR = {
     Enabled = true,
-    Debug = true,
     -- O limite passa a acompanhar a durabilidade máxima exibida no próprio item.
     -- Ex.: 122.5 de máximo => troca somente em 24.5 ou menos.
     MaxDurability = nil,
     SwapPercent = 0.20,
     ScanInterval = 1.0,
-    LastSnapshot = "",
 }
 
 local ARMOR_TYPES = {
@@ -3817,118 +3815,8 @@ local function chooseArmorReplacement(armorType, inventoryItems)
     return bestItem
 end
 
-local function getVisibleGuiText(root)
-    local lines = {}
-    for _, object in ipairs(root:GetDescendants()) do
-        if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
-            if object.Visible and object.Text and object.Text ~= "" then
-                table.insert(lines, object:GetFullName() .. " = " .. object.Text)
-            end
-        end
-    end
-    return lines
-end
+-- A leitura de inventário e a seleção de reserva ainda não estão ligadas
+-- a uma ação automática de equipamento. Não há saídas de diagnóstico no console.
+-- As funções de identificação e seleção acima ficam preservadas para a integração
+-- quando o mecanismo de seleção do slot do jogo estiver confirmado.
 
-local function scanArmorInterface()
-    if not AUTO_ARMOR.Enabled then
-        return
-    end
-
-    local lines = getVisibleGuiText(playerGui)
-    local snapshot = table.concat(lines, "\n")
-    if snapshot == AUTO_ARMOR.LastSnapshot then
-        return
-    end
-    AUTO_ARMOR.LastSnapshot = snapshot
-
-    local foundDurability, foundMaximum = nil, nil
-    local tooltipLines = {}
-    local tooltipItemLines = {}
-
-    for _, line in ipairs(lines) do
-        local normalized = normalizeArmorText(line)
-        local isItemTooltip = string.find(line, ".BadWaveTooltip.Canvas.Tooltip.ItemBox.", 1, true) ~= nil
-        local isRecipeTooltip = string.find(line, ".BadWaveTooltip.Canvas.Tooltip.RecipeBox.", 1, true) ~= nil
-
-        -- RecipeBox contém estatísticas de receita/preview e não deve ser
-        -- confundido com a durabilidade do item real sob o cursor.
-        if isItemTooltip then
-            table.insert(tooltipItemLines, line)
-            if string.find(normalized, "durability", 1, true)
-                or string.find(normalized, "durabilidade", 1, true) then
-                local current, maximum = parseDurability(line)
-                if current and maximum then
-                    foundDurability, foundMaximum = current, maximum
-                end
-            end
-        elseif isRecipeTooltip and AUTO_ARMOR.Debug then
-            table.insert(tooltipLines, "[IGNORADO - RecipeBox/preview] " .. line)
-        end
-    end
-
-    if AUTO_ARMOR.Debug then
-        print("[ARK Hub][AutoArmor] Interface escaneada. Gatilho: 20% da durabilidade máxima do item.")
-        for _, line in ipairs(tooltipItemLines) do
-            print("[ARK Hub][AutoArmor][ItemBox]", line)
-        end
-        for _, line in ipairs(tooltipLines) do
-            print("[ARK Hub][AutoArmor]", line)
-        end
-        if foundDurability and foundMaximum then
-            local threshold = getArmorThreshold(foundMaximum)
-            local percent = (foundDurability / foundMaximum) * 100
-            print(string.format(
-                "[ARK Hub][AutoArmor] ItemBox: %.1f / %.1f | %.1f%% | limite de troca: %.1f",
-                foundDurability, foundMaximum, percent, threshold
-            ))
-            if foundDurability > threshold then
-                print("[ARK Hub][AutoArmor] Estado: acima do limite; não deve trocar.")
-            else
-                print("[ARK Hub][AutoArmor] Estado: atingiu 20%% ou menos; candidato a troca (se houver reserva do mesmo tipo).")
-            end
-        else
-            print("[ARK Hub][AutoArmor] Durabilidade não encontrada no ItemBox. Nenhum valor 0 será presumido.")
-        end
-    end
-end
-
--- O monitor não interfere no loop principal de ESP/Aimbot/Noclip.
-task.spawn(function()
-    while task.wait(AUTO_ARMOR.ScanInterval) do
-        pcall(scanArmorInterface)
-    end
-end)
-
--- Diagnóstico do elemento real sob o cursor.
--- Pressione F8 enquanto o mouse estiver sobre uma peça reserva no inventário.
--- Isso identifica o botão/slot que precisa ser selecionado antes de acionar E.
-local GuiService = game:GetService("GuiService")
-
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    if input.KeyCode ~= Enum.KeyCode.F8 then
-        return
-    end
-
-    local mousePosition = UserInputService:GetMouseLocation()
-    local objects = GuiService:GetGuiObjectsAtPosition(
-        mousePosition.X,
-        mousePosition.Y
-    )
-
-    print("[ARK Hub][AutoArmor][HOVER] Objetos sob o cursor:", #objects)
-    for index, object in ipairs(objects) do
-        if object and object.Parent then
-            print(string.format(
-                "[ARK Hub][AutoArmor][HOVER] #%d | %s | Class=%s | Name=%s | Visible=%s | Active=%s",
-                index,
-                object:GetFullName(),
-                object.ClassName,
-                object.Name,
-                tostring(object.Visible),
-                tostring(object.Active)
-            ))
-        end
-    end
-end)
-
-print("[ARK Hub] AutoArmor diagnóstico carregado. Gatilho: 20% do máximo de cada item. F8 = mapear slot sob o cursor.")
