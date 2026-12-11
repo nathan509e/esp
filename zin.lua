@@ -84,8 +84,11 @@ local mobHighlights = {}
 local mobNameTags = {}
 local mobSearchNameCache = {}
 local mobHealthLastRefresh = {}
+local mobTorporLastRefresh = {}
 local playerHealthBars = {}
 local mobHealthBars = {}
+local mobTorporBars = {}
+local mobTorporRefresh = {}
 
 local noclipConnection = nil
 local originalCollision = {}
@@ -413,6 +416,85 @@ local function createVerticalHealthBar(model, targetTable, adornee)
     end
     refresh()
     billboard:SetAttribute("HealthBarRefreshReady", true)
+    return refresh
+end
+
+-- Barra de torpor dos dinossauros: usa os atributos confirmados pelo diagnóstico.
+-- Torpor/MaxTorpor são lidos diretamente do Model, sem varreduras recursivas.
+local function createVerticalTorporBar(model, adornee)
+    if mobTorporBars[model] then
+        mobTorporBars[model]:Destroy()
+        mobTorporBars[model] = nil
+    end
+
+    if not model or not adornee then return nil end
+
+    local current = model:GetAttribute("Torpor")
+    local maximum = model:GetAttribute("MaxTorpor")
+    if typeof(current) ~= "number" or typeof(maximum) ~= "number" or maximum <= 0 then
+        return nil
+    end
+
+    local height = 4.5
+    pcall(function()
+        height = model:GetExtentsSize().Y
+    end)
+    local pixelHeight = math.clamp(math.floor(height * 24), 80, 170)
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "VerticalTorporESP"
+    billboard.Adornee = adornee
+    billboard.Size = UDim2.fromOffset(6, pixelHeight)
+    -- Fica imediatamente ao lado da barra de vida, que usa X = -1.35.
+    billboard.StudsOffset = Vector3.new(-0.98, 0, 0)
+    billboard.AlwaysOnTop = true
+    billboard.MaxDistance = 2500
+    billboard.Enabled = config.ESPEnabled and config.MobESPEnabled
+    billboard.Parent = playerGui
+
+    local background = Instance.new("Frame")
+    background.Name = "Background"
+    background.Size = UDim2.fromScale(1, 1)
+    background.BackgroundColor3 = Color3.fromRGB(17, 14, 27)
+    background.BackgroundTransparency = 0.18
+    background.BorderSizePixel = 1
+    background.BorderColor3 = Color3.fromRGB(0, 0, 0)
+    background.ClipsDescendants = true
+    background.Parent = billboard
+
+    local fill = Instance.new("Frame")
+    fill.Name = "Fill"
+    fill.AnchorPoint = Vector2.new(0, 1)
+    fill.Position = UDim2.fromScale(0, 1)
+    fill.Size = UDim2.fromScale(1, 0)
+    fill.BorderSizePixel = 0
+    fill.BackgroundColor3 = Color3.fromRGB(177, 105, 255)
+    fill.Parent = background
+
+    mobTorporBars[model] = billboard
+
+    local function refresh()
+        if not billboard.Parent or not model.Parent then return end
+        local torpor = model:GetAttribute("Torpor")
+        local maxTorpor = model:GetAttribute("MaxTorpor")
+        if typeof(torpor) ~= "number" or typeof(maxTorpor) ~= "number" or maxTorpor <= 0 then
+            billboard.Enabled = false
+            return
+        end
+
+        local ratio = math.clamp(torpor / maxTorpor, 0, 1)
+        local currentCamera = workspace.CurrentCamera
+        if currentCamera and adornee and adornee.Parent then
+            local distance = (currentCamera.CFrame.Position - adornee.Position).Magnitude
+            local distanceScale = math.clamp(28 / math.max(distance, 1), 0.25, 1)
+            billboard.Size = UDim2.fromOffset(6 * distanceScale, pixelHeight * distanceScale)
+        end
+        billboard:SetAttribute("TorporRatio", ratio)
+        fill.Size = UDim2.fromScale(1, ratio)
+        billboard.Enabled = config.ESPEnabled and config.MobESPEnabled
+    end
+
+    refresh()
     return refresh
 end
 
@@ -767,6 +849,7 @@ local function removeMobESP(model)
     mobSleeperCache[model] = nil
     mobSearchNameCache[model] = nil
     mobHealthLastRefresh[model] = nil
+    mobTorporLastRefresh[model] = nil
     if mobHighlights[model] then
         mobHighlights[model]:Destroy()
         mobHighlights[model] = nil
@@ -776,6 +859,11 @@ local function removeMobESP(model)
         mobNameTags[model] = nil
     end
     removeHealthBar(model, mobHealthBars, mobHealthRefresh)
+    if mobTorporBars[model] then
+        mobTorporBars[model]:Destroy()
+        mobTorporBars[model] = nil
+    end
+    mobTorporRefresh[model] = nil
 end
 
 -- Muitos jogos usam rigs próprios para dinossauros, sem Humanoid.
@@ -1078,6 +1166,7 @@ local function registerMob(model)
         or adornee
     -- Todos os dinos recebem barra de vida; não há filtro de sleeper.
     mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
+    mobTorporRefresh[model] = createVerticalTorporBar(model, healthAdornee)
 
     model.AncestryChanged:Connect(function(_, parent)
         if not parent then removeMobESP(model) end
@@ -4058,6 +4147,21 @@ updateESP = function()
                     or model.PrimaryPart or getMobAdornee(model)
                 mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
                 mobBar = mobHealthBars[model]
+            end
+            if not mobTorporBars[model] and shouldShow then
+                local torporAdornee = model:FindFirstChild("HumanoidRootPart", true)
+                    or model.PrimaryPart or getMobAdornee(model)
+                mobTorporRefresh[model] = createVerticalTorporBar(model, torporAdornee)
+            end
+            local refreshMobTorpor = mobTorporRefresh[model]
+            local torporBar = mobTorporBars[model]
+            local lastTorporRefresh = mobTorporLastRefresh[model] or 0
+            if shouldShow and refreshMobTorpor and now - lastTorporRefresh >= 1.0 then
+                refreshMobTorpor()
+                mobTorporLastRefresh[model] = now
+            end
+            if torporBar then
+                torporBar.Enabled = shouldShow and torporBar.Parent ~= nil
             end
             local refreshMobHealth = mobHealthRefresh[model]
             local lastHealthRefresh = mobHealthLastRefresh[model] or 0
