@@ -51,7 +51,7 @@ local config = {
 
 	-- frequência de atualização do ESP
 	-- menor = mais rápido
-	ESPUpdateInterval = 0.20,
+	ESPUpdateInterval = 0.35, -- reduz trabalho por segundo sem deixar o ESP excessivamente lento
 
 	--------------------------------------------------
 	-- AIMBOT
@@ -602,6 +602,7 @@ local function isPlayerCharacter(model)
 end
 
 local mobLevelCache = {}
+local mobSleeperCache = setmetatable({}, {__mode = "k"})
 
 local function removeMobESP(model)
     mobLevelCache[model] = nil
@@ -644,8 +645,6 @@ end
 -- Filtro leve de sleepers: verifica somente o próprio modelo e seus ancestrais.
 -- Nunca usa GetDescendants aqui, pois essa função é chamada durante a descoberta
 -- de modelos e não deve percorrer rigs inteiros repetidamente.
-local mobSleeperCache = setmetatable({}, {__mode = "k"})
-
 local function isSleeperModel(model)
     if not model then return false end
     local cached = mobSleeperCache[model]
@@ -727,7 +726,7 @@ local function getMobAdornee(model)
         or model:FindFirstChildWhichIsA("BasePart", true)
 end
 
-local function getMobLevel(model)
+local function scanMobLevel(model)
     local function cleanLevel(value)
         if value == nil then return nil end
         local textValue = tostring(value)
@@ -791,6 +790,23 @@ local function getMobLevel(model)
     return nil
 end
 
+-- O nível de um dino não muda durante o jogo: faz a busca recursiva uma única vez.
+-- Antes, o mesmo modelo podia ser varrido duas vezes a cada 5 segundos.
+local function getMobLevel(model)
+    local cached = mobLevelCache[model]
+    if cached and cached.scanned then
+        return cached.level
+    end
+
+    local level = scanMobLevel(model)
+    mobLevelCache[model] = {
+        level = level,
+        checkedAt = os.clock(),
+        scanned = true,
+    }
+    return level
+end
+
 local function getMobSearchName(model)
     -- Usa o nome da criatura e nomes de modelos-pai, ignorando containers genéricos.
     local parts = {}
@@ -819,8 +835,8 @@ end
 local function updateMobLabel(model, label)
     local now = os.clock()
     local cached = mobLevelCache[model]
-    if not cached or now - cached.checkedAt >= 5 then
-        cached = {level = getMobLevel(model), checkedAt = now}
+    if not cached or not cached.scanned then
+        cached = {level = getMobLevel(model), checkedAt = now, scanned = true}
         mobLevelCache[model] = cached
     end
     -- Evita reatribuir Text em todos os ciclos do ESP.
@@ -964,11 +980,29 @@ end
 workspace.DescendantAdded:Connect(queueMobAncestors)
 
 local function queueExistingMobs()
+    -- Percorre a árvore em pequenos lotes, sem criar uma tabela gigante com
+    -- workspace:GetDescendants() (que podia causar um pico de memória/CPU).
     task.spawn(function()
-        local descendants = workspace:GetDescendants()
-        for index, obj in ipairs(descendants) do
-            if obj:IsA("Model") then queueMobModel(obj) end
-            if index % 150 == 0 then task.wait() end
+        local stack = {}
+        for _, child in ipairs(workspace:GetChildren()) do
+            stack[#stack + 1] = child
+        end
+
+        local processed = 0
+        while #stack > 0 do
+            local obj = table.remove(stack)
+            if obj:IsA("Model") then
+                queueMobModel(obj)
+            end
+
+            for _, child in ipairs(obj:GetChildren()) do
+                stack[#stack + 1] = child
+            end
+
+            processed += 1
+            if processed % 40 == 0 then
+                task.wait(0.03)
+            end
         end
     end)
 end
@@ -3666,8 +3700,8 @@ updateESP = function()
         else
             local levelCache = mobLevelCache[model]
             local now = os.clock()
-            if not levelCache or now - levelCache.checkedAt >= 5 then
-                levelCache = {level = getMobLevel(model), checkedAt = now}
+            if not levelCache or not levelCache.scanned then
+                levelCache = {level = getMobLevel(model), checkedAt = now, scanned = true}
                 mobLevelCache[model] = levelCache
             end
             local numericLevel = levelCache.level and tonumber(levelCache.level) or nil
@@ -3685,7 +3719,7 @@ updateESP = function()
             end
             local refreshMobHealth = mobHealthRefresh[model]
             local lastHealthRefresh = mobHealthLastRefresh[model] or 0
-            if refreshMobHealth and now - lastHealthRefresh >= 0.25 then
+            if refreshMobHealth and now - lastHealthRefresh >= 0.50 then
                 refreshMobHealth()
                 mobHealthLastRefresh[model] = now
             end
@@ -3771,8 +3805,9 @@ RunService:BindToRenderStep(
 )
 --------------------------------------------------
 -- AUTO ARMADURA - INTEGRAÇÃO COM BadWaveInventory
--- Deixe o cursor sobre uma reserva: se a peça equipada correspondente
--- estiver com 20% ou menos, seleciona a reserva e pressiona E.
+-- Deixe o cursor sobre uma armadura reserva. Quando a peça equipada
+-- correspondente chegar a 20% ou menos, o script pressiona E uma vez.
+-- Não clica no inventário e não abre menus.
 --------------------------------------------------
 
 local AUTO_ARMOR = {
@@ -3791,6 +3826,7 @@ local ARMOR_EQUIP_SLOT = {
 }
 
 local armorLastAction = 0
+local armorLastAttempt = 0
 local armorLastSlot = nil
 local armorScanAccumulator = 0
 
@@ -3803,10 +3839,8 @@ local function armorFind(root, ...)
     return current
 end
 
-local function armorNumber(value)
-    if value == nil then return nil end
-    local n = tostring(value):lower():gsub(",", "."):match("([%d%.]+)")
-    return n and tonumber(n) or nil
+local function armorNormalizeName(value)
+    return tostring(value or ""):lower():gsub("[^%w]", "")
 end
 
 local function armorReadTooltip(tooltip)
@@ -3816,19 +3850,20 @@ local function armorReadTooltip(tooltip)
         "Content", "Section2", "Lines")
     if not section1 or not lines then return nil end
 
-    -- O primeiro TextLabel é o nome (ex.: PLATED HELMET).
-    -- O segundo é a categoria (ex.: Armor · Head).
-    local categoryText = ""
+    local itemName, categoryText = "", ""
     for _, child in ipairs(section1:GetChildren()) do
         if child:IsA("TextLabel") then
-            local candidate = tostring(child.Text or ""):lower()
-            if candidate:find("armor", 1, true) then
-                categoryText = candidate
-                break
+            local candidate = tostring(child.Text or "")
+            local lower = candidate:lower()
+            if lower:find("armor", 1, true) then
+                categoryText = lower
+            elseif itemName == "" and candidate ~= "" then
+                itemName = candidate
             end
         end
     end
-    if categoryText == "" then return nil end
+    if itemName == "" or categoryText == "" then return nil end
+
     categoryText = categoryText:gsub("·", " "):gsub("%-", " ")
     local category = categoryText:match("armor%s+([%a]+)")
     if not category then return nil end
@@ -3839,8 +3874,10 @@ local function armorReadTooltip(tooltip)
         "durability%s*:%s*([%d%.]+)%s*/%s*([%d%.]+)"
     )
     current, maximum = tonumber(current), tonumber(maximum)
-    if not current or not maximum or maximum <= 0 or current < 0 then return nil end
-    return category, current, maximum
+    if not current or not maximum or maximum <= 0 or current < 0
+        or current > maximum then return nil end
+
+    return itemName, category, current, maximum
 end
 
 local function armorGetEquippedRatio(slot)
@@ -3850,8 +3887,9 @@ local function armorGetEquippedRatio(slot)
     if not fill or not bar then return nil end
 
     local ratio = fill.Size.X.Scale
-    if ratio == 0 and bar.AbsoluteSize.X > 0 then
-        ratio = fill.AbsoluteSize.X / bar.AbsoluteSize.X
+    if bar.AbsoluteSize.X > 0 then
+        local absoluteRatio = fill.AbsoluteSize.X / bar.AbsoluteSize.X
+        if ratio <= 0 or ratio > 1 then ratio = absoluteRatio end
     end
     if type(ratio) ~= "number" or ratio < 0 or ratio > 1 then return nil end
     return ratio
@@ -3862,9 +3900,9 @@ local function armorGetHoveredSlot(grid, mouse)
     for _, slot in ipairs(grid:GetChildren()) do
         if slot:IsA("GuiButton") and slot.Visible
             and slot:GetAttribute("BWContainer") == "inv" then
-            local p, s = slot.AbsolutePosition, slot.AbsoluteSize
-            if mouse.X >= p.X and mouse.X <= p.X + s.X
-                and mouse.Y >= p.Y and mouse.Y <= p.Y + s.Y then
+            local p, size = slot.AbsolutePosition, slot.AbsoluteSize
+            if mouse.X >= p.X and mouse.X <= p.X + size.X
+                and mouse.Y >= p.Y and mouse.Y <= p.Y + size.Y then
                 return slot
             end
         end
@@ -3872,38 +3910,32 @@ local function armorGetHoveredSlot(grid, mouse)
     return nil
 end
 
-local function armorClickReserve(slot)
-    local ok, input = pcall(function()
-        return game:GetService("VirtualInputManager")
-    end)
-    if not ok or not input then
-        -- Fallback para ambientes que permitem ativar o botão diretamente.
-        return pcall(function() slot:Activate() end)
+local function armorPressE()
+    -- Solara pode disponibilizar as funções de teclado do executor.
+    if type(keypress) == "function" and type(keyrelease) == "function" then
+        local ok = pcall(function()
+            keypress(0x45) -- E
+            task.wait(0.05)
+            keyrelease(0x45)
+        end)
+        if ok then return true end
     end
 
-    local center = slot.AbsolutePosition + (slot.AbsoluteSize / 2)
-    local clicked = pcall(function()
-        input:SendMouseButtonEvent(center.X, center.Y, 0, true, game, 0)
-        task.wait(0.035)
-        input:SendMouseButtonEvent(center.X, center.Y, 0, false, game, 0)
-    end)
-    return clicked
-end
-
-local function armorPressE()
+    -- Fallback para ambientes que expõem o VirtualInputManager.
     local ok, input = pcall(function()
         return game:GetService("VirtualInputManager")
     end)
     if not ok or not input then return false end
     return pcall(function()
         input:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-        task.wait(0.045)
+        task.wait(0.05)
         input:SendKeyEvent(false, Enum.KeyCode.E, false, game)
     end)
 end
 
 local function armorTryHoverSwap()
     if not AUTO_ARMOR.Enabled then return end
+
     local inventory = playerGui:FindFirstChild("BadWaveInventory")
     local tooltip = playerGui:FindFirstChild("BadWaveTooltip")
     if not inventory or not tooltip then return end
@@ -3913,15 +3945,21 @@ local function armorTryHoverSwap()
     local equipped = page and page:FindFirstChild("YouPanel")
     if not grid or not equipped then return end
 
-    local reserve = armorGetHoveredSlot(grid, UserInputService:GetMouseLocation())
+    local mouse = UserInputService:GetMouseLocation()
+    local reserve = armorGetHoveredSlot(grid, mouse)
     if not reserve then
         armorLastSlot = nil
         return
     end
 
-    -- A categoria e a durabilidade vêm do tooltip real do item sob o cursor.
-    local category, reserveCurrent, reserveMaximum = armorReadTooltip(tooltip)
-    if not category then return end
+    -- Confirma que o tooltip pertence ao mesmo item que está sob o cursor.
+    local itemName, category, reserveCurrent, reserveMaximum = armorReadTooltip(tooltip)
+    if not itemName then return end
+    local slotName = reserve:FindFirstChild("ItemName")
+    if not slotName or armorNormalizeName(slotName.Text) ~= armorNormalizeName(itemName) then
+        return
+    end
+
     local equipIndex = ARMOR_EQUIP_SLOT[category]
     if not equipIndex then return end
     if reserveCurrent <= reserveMaximum * AUTO_ARMOR.SwapPercent then return end
@@ -3932,20 +3970,18 @@ local function armorTryHoverSwap()
 
     local now = os.clock()
     local slotId = reserve:GetAttribute("BWSlot")
-    if now - armorLastAction < AUTO_ARMOR.ActionCooldown or armorLastSlot == slotId then
-        return
-    end
+    if slotId == nil then return end
+    if armorLastSlot == slotId then return end
+    if now - armorLastAttempt < AUTO_ARMOR.ActionCooldown then return end
 
-    -- Só ativa o botão da reserva que continua exatamente sob o cursor.
-    local mouse = UserInputService:GetMouseLocation()
-    local p, s = reserve.AbsolutePosition, reserve.AbsoluteSize
+    -- Revalida cursor/slot imediatamente antes de enviar E.
+    local currentMouse = UserInputService:GetMouseLocation()
+    local p, size = reserve.AbsolutePosition, reserve.AbsoluteSize
     if not reserve.Parent or not reserve.Visible
-        or mouse.X < p.X or mouse.X > p.X + s.X
-        or mouse.Y < p.Y or mouse.Y > p.Y + s.Y then return end
+        or currentMouse.X < p.X or currentMouse.X > p.X + size.X
+        or currentMouse.Y < p.Y or currentMouse.Y > p.Y + size.Y then return end
 
-    local activated = armorClickReserve(reserve)
-    if not activated then return end
-    task.wait(0.10)
+    armorLastAttempt = now
     if armorPressE() then
         armorLastAction = os.clock()
         armorLastSlot = slotId
