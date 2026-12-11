@@ -51,7 +51,7 @@ local config = {
 
 	-- frequência de atualização do ESP
 	-- menor = mais rápido
-	ESPUpdateInterval = 0.06,
+	ESPUpdateInterval = 0.20,
 
 	--------------------------------------------------
 	-- AIMBOT
@@ -77,6 +77,9 @@ local highlights = {}
 local nameTags = {}
 local mobHighlights = {}
 local mobNameTags = {}
+local mobSearchNameCache = {}
+local mobSleepCache = {}
+local mobHealthLastRefresh = {}
 local playerHealthBars = {}
 local mobHealthBars = {}
 
@@ -261,56 +264,94 @@ local function findHealthSource(model)
         end
     end
 
-    -- PRIMAL pode expor os pontos de vida em atributos ou ValueObjects
-    -- com nomes diferentes. Procura nomes comuns sem assumir uma API específica.
-    local healthNames = {"health", "hp", "currenthealth", "currenthp", "healthcurrent", "hitpoints", "currenthitpoints", "dinohealth"}
-    local maxNames = {"maxhealth", "maxhp", "healthmax", "maxhitpoints", "hitpointsmax", "dinohealthmax"}
+    -- Procura atributos/ValueObjects UMA vez. O leitor retornado consulta
+    -- diretamente as referências encontradas, sem GetDescendants por atualização.
+    local healthNames = {
+        health = true, hp = true, currenthealth = true, currenthp = true,
+        healthcurrent = true, hitpoints = true, currenthitpoints = true, dinohealth = true,
+    }
+    local maxNames = {
+        maxhealth = true, maxhp = true, healthmax = true, maxhitpoints = true,
+        hitpointsmax = true, dinohealthmax = true,
+    }
 
-    local function readNumber(names)
-        local wanted = {}
-        for _, name in ipairs(names) do wanted[name] = true end
-        local function readFrom(instance)
+    local currentSource, maximumSource
+    local function normalize(value)
+        return string.lower(tostring(value)):gsub("[^%w]", "")
+    end
+    local function inspect(instance)
+        if not currentSource or not maximumSource then
             local ok, attributes = pcall(function() return instance:GetAttributes() end)
             if ok and attributes then
                 for key, value in pairs(attributes) do
-                    local normalized = string.lower(tostring(key)):gsub("[^%w]", "")
-                    if wanted[normalized] and typeof(value) == "number" then return value end
+                    local name = normalize(key)
+                    if typeof(value) == "number" then
+                        if not currentSource and healthNames[name] then
+                            currentSource = {instance = instance, kind = "attribute", key = key}
+                        elseif not maximumSource and maxNames[name] then
+                            maximumSource = {instance = instance, kind = "attribute", key = key}
+                        end
+                    end
                 end
             end
-            for _, child in ipairs(instance:GetChildren()) do
-                local normalized = string.lower(child.Name):gsub("[^%w]", "")
-                if wanted[normalized] and (child:IsA("NumberValue") or child:IsA("IntValue")) then
-                    return child.Value
-                end
+        end
+
+        local name = normalize(instance.Name)
+        if (not currentSource and healthNames[name]) or (not maximumSource and maxNames[name]) then
+            if instance:IsA("NumberValue") or instance:IsA("IntValue") then
+                local source = {instance = instance, kind = "value"}
+                if healthNames[name] and not currentSource then currentSource = source end
+                if maxNames[name] and not maximumSource then maximumSource = source end
             end
-            return nil
         end
-        local value = readFrom(model)
-        if value ~= nil then return value end
-        for _, descendant in ipairs(model:GetDescendants()) do
-            value = readFrom(descendant)
-            if value ~= nil then return value end
+    end
+
+    inspect(model)
+    for _, descendant in ipairs(model:GetDescendants()) do
+        if currentSource and maximumSource then break end
+        inspect(descendant)
+    end
+
+    if not currentSource or not maximumSource then return nil end
+
+    local function read(source)
+        if not source.instance or not source.instance.Parent then return nil end
+        if source.kind == "attribute" then
+            return source.instance:GetAttribute(source.key)
         end
+        return source.instance.Value
+    end
+
+    local lastCurrent, lastMaximum = read(currentSource), read(maximumSource)
+    if typeof(lastCurrent) ~= "number" or typeof(lastMaximum) ~= "number" or lastMaximum <= 0 then
         return nil
     end
 
-    local current = readNumber(healthNames)
-    local maximum = readNumber(maxNames)
-    if current ~= nil and maximum ~= nil and maximum > 0 then
-        return function()
-            return readNumber(healthNames) or current, readNumber(maxNames) or maximum
-        end
+    return function()
+        local current = read(currentSource)
+        local maximum = read(maximumSource)
+        if typeof(current) == "number" then lastCurrent = current end
+        if typeof(maximum) == "number" and maximum > 0 then lastMaximum = maximum end
+        return lastCurrent, lastMaximum
     end
-    return nil
 end
 
 -- Sleepers continuam podendo receber ESP/nome, mas nunca recebem barra de vida.
 local function isSleepingMob(model)
+    -- A verificação completa pode ser cara em rigs grandes; cache por criatura.
+    local now = os.clock()
+    local cached = mobSleepCache[model]
+    if cached and now - cached.checkedAt < 4 then
+        return cached.sleeping
+    end
+
+    local sleeping = false
     local current = model
     while current and current ~= workspace do
         local normalizedName = string.lower(tostring(current.Name)):gsub("[^%w]", "")
         if normalizedName:find("sleeping", 1, true) or normalizedName:find("asleep", 1, true) then
-            return true
+            sleeping = true
+            break
         end
         local ok, attributes = pcall(function() return current:GetAttributes() end)
         if ok and attributes then
@@ -319,18 +360,27 @@ local function isSleepingMob(model)
                 local normalizedValue = string.lower(tostring(value))
                 if (normalizedKey:find("sleep", 1, true) or normalizedKey:find("asleep", 1, true))
                     and (value == true or normalizedValue == "sleeping" or normalizedValue == "asleep") then
-                    return true
+                    sleeping = true
+                    break
                 end
                 if (normalizedKey == "state" or normalizedKey == "status")
                     and (normalizedValue:find("sleep", 1, true) or normalizedValue == "asleep") then
-                    return true
+                    sleeping = true
+                    break
                 end
             end
         end
-        for _, child in ipairs(current:GetDescendants()) do
+        if sleeping then break end
+        current = current.Parent
+    end
+
+    -- Examina os descendentes do modelo apenas uma vez (não uma vez por ancestral).
+    if not sleeping then
+        for _, child in ipairs(model:GetDescendants()) do
             local childName = string.lower(child.Name):gsub("[^%w]", "")
             if child:IsA("BoolValue") and (childName:find("sleep", 1, true) or childName:find("asleep", 1, true)) and child.Value then
-                return true
+                sleeping = true
+                break
             end
             local statusText = ""
             if child:IsA("StringValue") then
@@ -339,17 +389,17 @@ local function isSleepingMob(model)
                 statusText = tostring(child.Text)
             end
             statusText = string.lower(statusText)
-            if (childName:find("sleep", 1, true) or childName:find("asleep", 1, true))
-                and (statusText:find("sleep", 1, true) or statusText:find("asleep", 1, true)) then
-                return true
-            end
-            if statusText:find("sleeping", 1, true) or statusText:find("asleep", 1, true) then
-                return true
+            if ((childName:find("sleep", 1, true) or childName:find("asleep", 1, true))
+                and (statusText:find("sleep", 1, true) or statusText:find("asleep", 1, true)))
+                or statusText:find("sleeping", 1, true) or statusText:find("asleep", 1, true) then
+                sleeping = true
+                break
             end
         end
-        current = current.Parent
     end
-    return false
+
+    mobSleepCache[model] = {sleeping = sleeping, checkedAt = now}
+    return sleeping
 end
 
 local function createVerticalHealthBar(model, targetTable, adornee)
@@ -622,6 +672,9 @@ local mobLevelCache = {}
 
 local function removeMobESP(model)
     mobLevelCache[model] = nil
+    mobSearchNameCache[model] = nil
+    mobSleepCache[model] = nil
+    mobHealthLastRefresh[model] = nil
     if mobHighlights[model] then
         mobHighlights[model]:Destroy()
         mobHighlights[model] = nil
@@ -772,20 +825,25 @@ local function mobMatchesNameFilter(model)
     local filter = string.lower(tostring(config.MobNameFilter or ""))
     filter = filter:gsub("^%s+", ""):gsub("%s+$", "")
     if filter == "" then return true end
-    local searchable = getMobSearchName(model)
+    local searchable = mobSearchNameCache[model]
+    if not searchable then
+        searchable = getMobSearchName(model)
+        mobSearchNameCache[model] = searchable
+    end
     return string.find(searchable, filter, 1, true) ~= nil
 end
 
 local function updateMobLabel(model, label)
     local now = os.clock()
     local cached = mobLevelCache[model]
-    if not cached or now - cached.checkedAt >= 1 then
+    if not cached or now - cached.checkedAt >= 5 then
         cached = {level = getMobLevel(model), checkedAt = now}
         mobLevelCache[model] = cached
     end
-    -- A etiqueta mostra somente o nome da criatura e seu nível, quando disponível.
+    -- Evita reatribuir Text em todos os ciclos do ESP.
     local displayName = getCleanMobName(model.Name)
-    label.Text = cached.level and (displayName .. "  |  Lv. " .. cached.level) or displayName
+    local newText = cached.level and (displayName .. "  |  Lv. " .. cached.level) or displayName
+    if label.Text ~= newText then label.Text = newText end
     return cached.level and tonumber(cached.level) or nil
 end
 
@@ -817,6 +875,8 @@ local function registerMob(model)
     elseif not hasMobName(model) then
         return
     end
+
+    mobSearchNameCache[model] = getMobSearchName(model)
 
     local highlight = Instance.new("Highlight")
     highlight.Name = "MobESP"
@@ -3608,7 +3668,7 @@ updateESP = function()
         else
             local levelCache = mobLevelCache[model]
             local now = os.clock()
-            if not levelCache or now - levelCache.checkedAt >= 1 then
+            if not levelCache or now - levelCache.checkedAt >= 5 then
                 levelCache = {level = getMobLevel(model), checkedAt = now}
                 mobLevelCache[model] = levelCache
             end
@@ -3630,7 +3690,11 @@ updateESP = function()
                     mobBar = mobHealthBars[model]
                 end
                 local refreshMobHealth = mobHealthRefresh[model]
-                if refreshMobHealth then refreshMobHealth() end
+                local lastHealthRefresh = mobHealthLastRefresh[model] or 0
+                if refreshMobHealth and now - lastHealthRefresh >= 0.25 then
+                    refreshMobHealth()
+                    mobHealthLastRefresh[model] = now
+                end
                 if mobBar then
                     local ratio = mobBar:GetAttribute("HealthRatio") or 0
                     mobBar.Enabled = shouldShow and ratio > 0
@@ -3816,7 +3880,8 @@ local function chooseArmorReplacement(armorType, inventoryItems)
 end
 
 -- A leitura de inventário e a seleção de reserva ainda não estão ligadas
--- a uma ação automática de equipamento. Não há saídas de diagnóstico no console.
+-- a uma ação automática de equipamento. Este script não contém loops de diagnóstico,
+-- print() ou warn() para despejar dados repetidamente no console F9.
 -- As funções de identificação e seleção acima ficam preservadas para a integração
 -- quando o mecanismo de seleção do slot do jogo estiver confirmado.
 
