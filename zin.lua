@@ -26,7 +26,8 @@ local PALETTE = {
     ally = Color3.fromRGB(99, 154, 197),     -- #639AC5
     mob = Color3.fromRGB(32, 75, 108),       -- #204B6C
     allyGreen = Color3.fromRGB(144, 238, 144), -- verde-claro para aliados
-    enemyPurple = Color3.fromRGB(190, 145, 255), -- roxo-claro para dinos inimigos
+    enemyPurple = Color3.fromRGB(190, 145, 255), -- roxo-claro para dinos selvagens
+    enemyOrange = Color3.fromRGB(255, 165, 60), -- laranja para dinos de outras tribos
 }
 
 --------------------------------------------------
@@ -633,22 +634,25 @@ end
 local mobAllyCache = setmetatable({}, {__mode = "k"})
 local MOB_ALLY_CACHE_TIME = 3
 
--- Identifica o dono/tribo de dinos quando o jogo expõe esses dados como atributos ou Values.
 local function getMobOwner(model)
-    local ownerKeys = { owner = true, ownername = true, owneruser = true, owneruserid = true,
+    -- O atributo Owner do BadWave é a fonte mais confiável (ex.: "t:540" ou "w").
+    local directOwner = model:GetAttribute("Owner")
+    if directOwner ~= nil then return tostring(directOwner) end
+
+    local ownerKeys = { ownername = true, owneruser = true, owneruserid = true,
         tamer = true, tamername = true, tameruserid = true, tribeowner = true, playerowner = true }
     local current = model
     while current and current ~= workspace do
         local ok, attributes = pcall(function() return current:GetAttributes() end)
         if ok and attributes then
             for key, value in pairs(attributes) do
-                local normalized = normalizeMobToken(key)
-                if ownerKeys[normalized] and value ~= nil then return tostring(value) end
+                if ownerKeys[normalizeMobToken(key)] and value ~= nil then
+                    return tostring(value)
+                end
             end
         end
         for _, child in ipairs(current:GetChildren()) do
-            local normalized = normalizeMobToken(child.Name)
-            if ownerKeys[normalized] then
+            if ownerKeys[normalizeMobToken(child.Name)] then
                 if child:IsA("ObjectValue") and child.Value then return child.Value.Name end
                 if child:IsA("StringValue") or child:IsA("IntValue") or child:IsA("NumberValue") then
                     return tostring(child.Value)
@@ -660,30 +664,29 @@ local function getMobOwner(model)
     return nil
 end
 
-local function isAlliedMob(model)
+-- Retorna ally (mesma tribo), enemy (outra tribo) ou wild (sem tribo).
+local function getMobRelation(model)
     local now = os.clock()
     local cached = mobAllyCache[model]
     if cached and now - cached.checkedAt < MOB_ALLY_CACHE_TIME then
-        return cached.value
+        return cached.relation
     end
 
-    local allied = false
-    -- Se o jogo identifica equipe/tribo por atributo, compara com os dados locais.
-    local relationKeys = {"Team", "TeamId", "Tribe", "TribeId", "Faction", "FactionId"}
-    for _, key in ipairs(relationKeys) do
-        local mobValue = model:GetAttribute(key)
-        local localValue = localPlayer:GetAttribute(key)
-        if mobValue ~= nil and localValue ~= nil and tostring(mobValue) == tostring(localValue) then
-            allied = true
-            break
-        end
-    end
-
-    if not allied then
-        local owner = getMobOwner(model)
-        if owner then
-            local ownerLower = string.lower(owner)
-            allied = ownerLower == string.lower(localPlayer.Name)
+    local relation = "wild"
+    local owner = getMobOwner(model)
+    if owner then
+        local ownerLower = string.lower(owner)
+        local tribeNumber = ownerLower:match("^t:(%d+)$")
+        if tribeNumber then
+            local localTribeId = localPlayer:GetAttribute("BW_TribeId")
+            if localTribeId ~= nil and tribeNumber == tostring(localTribeId) then
+                relation = "ally"
+            else
+                relation = "enemy"
+            end
+        elseif ownerLower ~= "w" and ownerLower ~= "wild" and ownerLower ~= "" then
+            -- Compatibilidade com entidades que informam o dono por nome/UserId.
+            local allied = ownerLower == string.lower(localPlayer.Name)
                 or ownerLower == string.lower(localPlayer.DisplayName)
                 or ownerLower == tostring(localPlayer.UserId)
             if not allied then
@@ -695,11 +698,23 @@ local function isAlliedMob(model)
                     end
                 end
             end
+            relation = allied and "ally" or "enemy"
         end
     end
 
-    mobAllyCache[model] = {value = allied, checkedAt = now}
-    return allied
+    mobAllyCache[model] = {relation = relation, value = relation == "ally", checkedAt = now}
+    return relation
+end
+
+local function isAlliedMob(model)
+    return getMobRelation(model) == "ally"
+end
+
+local function getMobRelationColor(model)
+    local relation = getMobRelation(model)
+    if relation == "ally" then return PALETTE.allyGreen end
+    if relation == "enemy" then return PALETTE.enemyOrange end
+    return PALETTE.enemyPurple
 end
 
 -- A lista de referências de montaria é coletada uma vez por intervalo,
@@ -1027,9 +1042,9 @@ local function registerMob(model)
     highlight.Name = "MobESP"
     highlight.Adornee = model
     highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    local allied = isAlliedMob(model)
-    highlight.FillColor = allied and PALETTE.allyGreen or config.MobESPColor
-    highlight.OutlineColor = allied and PALETTE.allyGreen or config.MobESPColor
+    local relationColor = getMobRelationColor(model)
+    highlight.FillColor = relationColor
+    highlight.OutlineColor = relationColor
     highlight.FillTransparency = 0.58
     highlight.OutlineTransparency = 0
     highlight.Enabled = config.ESPEnabled and config.MobESPEnabled
@@ -1050,7 +1065,7 @@ local function registerMob(model)
     label.Size = UDim2.fromScale(1, 1)
     label.BackgroundTransparency = 1
     updateMobLabel(model, label)
-    label.TextColor3 = allied and PALETTE.allyGreen or config.MobESPColor
+    label.TextColor3 = relationColor
     label.TextStrokeColor3 = PALETTE.navy0
     label.TextStrokeTransparency = 0.1
     label.Font = Enum.Font.GothamBold
@@ -1071,6 +1086,8 @@ end
 
 -- Descoberta por eventos: evita varrer Workspace inteiro a cada poucos segundos.
 local pendingMobModels = {}
+local pendingMobHead = 1
+local pendingMobTail = 0
 local pendingMobSet = {}
 local mobWorkerRunning = false
 
@@ -1080,33 +1097,48 @@ local function queueMobModel(model)
         return
     end
     pendingMobSet[model] = true
-    table.insert(pendingMobModels, model)
+    pendingMobTail += 1
+    pendingMobModels[pendingMobTail] = model
 
     if mobWorkerRunning then return end
     mobWorkerRunning = true
     task.spawn(function()
-        while #pendingMobModels > 0 do
+        while pendingMobHead <= pendingMobTail do
             for _ = 1, 20 do
-                local candidate = table.remove(pendingMobModels, 1)
+                local candidate = pendingMobModels[pendingMobHead]
                 if not candidate then break end
+                pendingMobModels[pendingMobHead] = nil
+                pendingMobHead += 1
                 pendingMobSet[candidate] = nil
                 if config.MobESPEnabled and candidate.Parent then
                     registerMob(candidate)
                 end
             end
-            if #pendingMobModels > 0 then task.wait() end
+            if pendingMobHead <= pendingMobTail then task.wait() end
         end
+        table.clear(pendingMobModels)
+        pendingMobHead = 1
+        pendingMobTail = 0
         mobWorkerRunning = false
     end)
 end
 
+local function getCreatureFolder()
+    return workspace:FindFirstChild("BadWaveCreatures")
+end
+
 local function queueMobAncestors(instance)
+    local creatureFolder = getCreatureFolder()
+    if not creatureFolder or not instance:IsDescendantOf(creatureFolder) then
+        return
+    end
+
     local token = normalizeMobToken(instance.Name)
     local sleeperDescendant = token == "sleeper" or token == "sleeping"
         or token == "asleep" or token == "sleep"
 
     local current = instance
-    while current and current ~= workspace do
+    while current and current ~= creatureFolder do
         if current:IsA("Model") then
             if sleeperDescendant then
                 mobSleeperCache[current] = true
@@ -1120,35 +1152,37 @@ local function queueMobAncestors(instance)
     end
 end
 
+-- O jogo mantém as criaturas em Workspace.BadWaveCreatures. Não percorremos
+-- Players, estruturas, recursos e milhares de Models sem relação com dinos.
 workspace.DescendantAdded:Connect(queueMobAncestors)
 
 local function queueExistingMobs()
-    -- Percorre a árvore em pequenos lotes, sem criar uma tabela gigante com
-    -- workspace:GetDescendants() (que podia causar um pico de memória/CPU).
     task.spawn(function()
-        local stack = {}
-        for _, child in ipairs(workspace:GetChildren()) do
-            stack[#stack + 1] = child
-        end
+        local creatureFolder = getCreatureFolder()
+        if not creatureFolder then return end
 
+        local stack = {creatureFolder}
         local processed = 0
         while #stack > 0 do
             local obj = table.remove(stack)
             if obj:IsA("Model") then
                 queueMobModel(obj)
             end
-
             for _, child in ipairs(obj:GetChildren()) do
                 stack[#stack + 1] = child
             end
-
             processed += 1
-            if processed % 40 == 0 then
-                task.wait(0.03)
-            end
+            if processed % 40 == 0 then task.wait(0.03) end
         end
     end)
 end
+
+-- Se a pasta de criaturas for criada depois da execução do script, inicia a busca.
+workspace.ChildAdded:Connect(function(child)
+    if child.Name == "BadWaveCreatures" then
+        queueExistingMobs()
+    end
+end)
 
 queueExistingMobs()
 
@@ -4013,6 +4047,7 @@ updateESP = function()
                 or (numericLevel ~= nil and numericLevel >= config.MobMinLevel)
             local passesName = mobMatchesNameFilter(model)
             local allied = isAlliedMob(model)
+            local relationColor = getMobRelationColor(model)
             local mounted = isLocalMountedOnMob(model)
             local shouldShow = config.ESPEnabled and config.MobESPEnabled and passesLevel and passesName
                 and not mounted and (config.MobShowAllies or not allied)
@@ -4035,15 +4070,15 @@ updateESP = function()
                 local ratio = mobBar:GetAttribute("HealthRatio") or 0
                 mobBar.Enabled = shouldShow and ratio > 0
             end
-            highlight.FillColor = allied and PALETTE.allyGreen or config.MobESPColor
-            highlight.OutlineColor = allied and PALETTE.allyGreen or config.MobESPColor
+            highlight.FillColor = relationColor
+            highlight.OutlineColor = relationColor
             local tag = mobNameTags[model]
             if tag then
                 tag.Enabled = shouldShow and config.NameESPEnabled
                 local label = tag:FindFirstChildWhichIsA("TextLabel")
                 if label then
                     updateMobLabel(model, label)
-                    label.TextColor3 = allied and PALETTE.allyGreen or config.MobESPColor
+                    label.TextColor3 = relationColor
                 end
             end
         end
