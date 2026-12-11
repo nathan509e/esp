@@ -604,9 +604,21 @@ end
 --------------------------------------------------
 
 local function isPlayerCharacter(model)
+    if not model or not model:IsA("Model") then
+        return false
+    end
+
+    -- Alguns jogos colocam partes/modelos auxiliares dentro do Character,
+    -- ou usam um Model externo que contém o Character. Não trate nenhum
+    -- desses casos como dino (principalmente o personagem local).
     for _, player in ipairs(Players:GetPlayers()) do
-        if player.Character == model then
-            return true
+        local character = player.Character
+        if character and character.Parent then
+            if model == character
+                or model:IsDescendantOf(character)
+                or character:IsDescendantOf(model) then
+                return true
+            end
         end
     end
     return false
@@ -615,6 +627,11 @@ end
 local function normalizeMobToken(name)
     return string.lower(tostring(name or "")):gsub("[^%w]", "")
 end
+
+-- Cache temporário de relação: dono/tribo raramente muda e não precisa ser
+-- pesquisado em todos os dinos a cada ciclo de atualização do ESP.
+local mobAllyCache = setmetatable({}, {__mode = "k"})
+local MOB_ALLY_CACHE_TIME = 3
 
 -- Identifica o dono/tribo de dinos quando o jogo expõe esses dados como atributos ou Values.
 local function getMobOwner(model)
@@ -644,48 +661,83 @@ local function getMobOwner(model)
 end
 
 local function isAlliedMob(model)
+    local now = os.clock()
+    local cached = mobAllyCache[model]
+    if cached and now - cached.checkedAt < MOB_ALLY_CACHE_TIME then
+        return cached.value
+    end
+
+    local allied = false
     -- Se o jogo identifica equipe/tribo por atributo, compara com os dados locais.
     local relationKeys = {"Team", "TeamId", "Tribe", "TribeId", "Faction", "FactionId"}
     for _, key in ipairs(relationKeys) do
         local mobValue = model:GetAttribute(key)
         local localValue = localPlayer:GetAttribute(key)
         if mobValue ~= nil and localValue ~= nil and tostring(mobValue) == tostring(localValue) then
-            return true
+            allied = true
+            break
         end
     end
-    local owner = getMobOwner(model)
-    if not owner then return false end
-    local ownerLower = string.lower(owner)
-    if ownerLower == string.lower(localPlayer.Name)
-        or ownerLower == string.lower(localPlayer.DisplayName)
-        or ownerLower == tostring(localPlayer.UserId) then
-        return true
-    end
-    for _, player in ipairs(Players:GetPlayers()) do
-        if (string.lower(player.Name) == ownerLower or tostring(player.UserId) == owner)
-            and player ~= localPlayer and isAlly(player) then
-            return true
+
+    if not allied then
+        local owner = getMobOwner(model)
+        if owner then
+            local ownerLower = string.lower(owner)
+            allied = ownerLower == string.lower(localPlayer.Name)
+                or ownerLower == string.lower(localPlayer.DisplayName)
+                or ownerLower == tostring(localPlayer.UserId)
+            if not allied then
+                for _, player in ipairs(Players:GetPlayers()) do
+                    if (string.lower(player.Name) == ownerLower or tostring(player.UserId) == owner)
+                        and player ~= localPlayer and isAlly(player) then
+                        allied = true
+                        break
+                    end
+                end
+            end
         end
     end
-    return false
+
+    mobAllyCache[model] = {value = allied, checkedAt = now}
+    return allied
+end
+
+-- A lista de referências de montaria é coletada uma vez por intervalo,
+-- em vez de percorrer os filhos do personagem para cada dino do mapa.
+local mountedRefsCache = {}
+local mountedRefsCheckedAt = 0
+local MOUNT_CACHE_TIME = 0.25
+
+local function refreshMountedRefs()
+    local now = os.clock()
+    if now - mountedRefsCheckedAt < MOUNT_CACHE_TIME then return end
+    mountedRefsCheckedAt = now
+    table.clear(mountedRefsCache)
+
+    local character = localPlayer.Character
+    if not character then return end
+
+    local humanoid = character:FindFirstChildWhichIsA("Humanoid")
+    local seat = humanoid and humanoid.SeatPart
+    if seat then
+        mountedRefsCache[#mountedRefsCache + 1] = seat
+    end
+
+    for _, child in ipairs(character:GetChildren()) do
+        if child:IsA("ObjectValue") and child.Value then
+            local key = normalizeMobToken(child.Name)
+            if key:find("mount", 1, true) or key:find("dino", 1, true) or key:find("ride", 1, true) then
+                mountedRefsCache[#mountedRefsCache + 1] = child.Value
+            end
+        end
+    end
 end
 
 local function isLocalMountedOnMob(model)
-    local character = localPlayer.Character
-    if not character then return false end
-    local humanoid = character:FindFirstChildWhichIsA("Humanoid")
-    if humanoid then
-        local seat = humanoid.SeatPart
-        if seat and seat:IsDescendantOf(model) then return true end
-    end
-    -- Alguns sistemas de montaria guardam a referência no próprio personagem.
-    for _, child in ipairs(character:GetChildren()) do
-        if child:IsA("ObjectValue") and child.Value
-            and (child.Value == model or child.Value:IsDescendantOf(model)) then
-            local key = normalizeMobToken(child.Name)
-            if key:find("mount", 1, true) or key:find("dino", 1, true) or key:find("ride", 1, true) then
-                return true
-            end
+    refreshMountedRefs()
+    for _, reference in ipairs(mountedRefsCache) do
+        if reference == model or reference:IsDescendantOf(model) then
+            return true
         end
     end
     return false
@@ -695,6 +747,7 @@ local mobLevelCache = {}
 local mobSleeperCache = setmetatable({}, {__mode = "k"})
 
 local function removeMobESP(model)
+    mobAllyCache[model] = nil
     mobLevelCache[model] = nil
     mobSleeperCache[model] = nil
     mobSearchNameCache[model] = nil
@@ -3965,7 +4018,7 @@ updateESP = function()
                 and not mounted and (config.MobShowAllies or not allied)
             highlight.Enabled = shouldShow
             local mobBar = mobHealthBars[model]
-            if not mobBar then
+            if not mobBar and shouldShow then
                 local healthAdornee = model:FindFirstChild("HumanoidRootPart", true)
                     or model.PrimaryPart or getMobAdornee(model)
                 mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
@@ -3973,7 +4026,8 @@ updateESP = function()
             end
             local refreshMobHealth = mobHealthRefresh[model]
             local lastHealthRefresh = mobHealthLastRefresh[model] or 0
-            if refreshMobHealth and now - lastHealthRefresh >= 0.50 then
+            -- Barra oculta não precisa recalcular vida/distância. Atualiza a cada 1s.
+            if shouldShow and refreshMobHealth and now - lastHealthRefresh >= 1.0 then
                 refreshMobHealth()
                 mobHealthLastRefresh[model] = now
             end
