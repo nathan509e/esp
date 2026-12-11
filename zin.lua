@@ -78,7 +78,6 @@ local nameTags = {}
 local mobHighlights = {}
 local mobNameTags = {}
 local mobSearchNameCache = {}
-local mobSleepCache = {}
 local mobHealthLastRefresh = {}
 local playerHealthBars = {}
 local mobHealthBars = {}
@@ -334,72 +333,6 @@ local function findHealthSource(model)
         if typeof(maximum) == "number" and maximum > 0 then lastMaximum = maximum end
         return lastCurrent, lastMaximum
     end
-end
-
--- Sleepers continuam podendo receber ESP/nome, mas nunca recebem barra de vida.
-local function isSleepingMob(model)
-    -- A verificação completa pode ser cara em rigs grandes; cache por criatura.
-    local now = os.clock()
-    local cached = mobSleepCache[model]
-    if cached and now - cached.checkedAt < 4 then
-        return cached.sleeping
-    end
-
-    local sleeping = false
-    local current = model
-    while current and current ~= workspace do
-        local normalizedName = string.lower(tostring(current.Name)):gsub("[^%w]", "")
-        if normalizedName:find("sleeping", 1, true) or normalizedName:find("asleep", 1, true) then
-            sleeping = true
-            break
-        end
-        local ok, attributes = pcall(function() return current:GetAttributes() end)
-        if ok and attributes then
-            for key, value in pairs(attributes) do
-                local normalizedKey = string.lower(tostring(key)):gsub("[^%w]", "")
-                local normalizedValue = string.lower(tostring(value))
-                if (normalizedKey:find("sleep", 1, true) or normalizedKey:find("asleep", 1, true))
-                    and (value == true or normalizedValue == "sleeping" or normalizedValue == "asleep") then
-                    sleeping = true
-                    break
-                end
-                if (normalizedKey == "state" or normalizedKey == "status")
-                    and (normalizedValue:find("sleep", 1, true) or normalizedValue == "asleep") then
-                    sleeping = true
-                    break
-                end
-            end
-        end
-        if sleeping then break end
-        current = current.Parent
-    end
-
-    -- Examina os descendentes do modelo apenas uma vez (não uma vez por ancestral).
-    if not sleeping then
-        for _, child in ipairs(model:GetDescendants()) do
-            local childName = string.lower(child.Name):gsub("[^%w]", "")
-            if child:IsA("BoolValue") and (childName:find("sleep", 1, true) or childName:find("asleep", 1, true)) and child.Value then
-                sleeping = true
-                break
-            end
-            local statusText = ""
-            if child:IsA("StringValue") then
-                statusText = tostring(child.Value)
-            elseif child:IsA("TextLabel") or child:IsA("TextButton") then
-                statusText = tostring(child.Text)
-            end
-            statusText = string.lower(statusText)
-            if ((childName:find("sleep", 1, true) or childName:find("asleep", 1, true))
-                and (statusText:find("sleep", 1, true) or statusText:find("asleep", 1, true)))
-                or statusText:find("sleeping", 1, true) or statusText:find("asleep", 1, true) then
-                sleeping = true
-                break
-            end
-        end
-    end
-
-    mobSleepCache[model] = {sleeping = sleeping, checkedAt = now}
-    return sleeping
 end
 
 local function createVerticalHealthBar(model, targetTable, adornee)
@@ -673,7 +606,6 @@ local mobLevelCache = {}
 local function removeMobESP(model)
     mobLevelCache[model] = nil
     mobSearchNameCache[model] = nil
-    mobSleepCache[model] = nil
     mobHealthLastRefresh[model] = nil
     if mobHighlights[model] then
         mobHighlights[model]:Destroy()
@@ -915,9 +847,8 @@ local function registerMob(model)
     local healthAdornee = model:FindFirstChild("HumanoidRootPart", true)
         or model.PrimaryPart
         or adornee
-    if not isSleepingMob(model) then
-        mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
-    end
+    -- Todos os dinos recebem barra de vida; não há filtro de sleeper.
+    mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
 
     model.AncestryChanged:Connect(function(_, parent)
         if not parent then removeMobESP(model) end
@@ -3678,27 +3609,22 @@ updateESP = function()
             local passesName = mobMatchesNameFilter(model)
             local shouldShow = config.ESPEnabled and config.MobESPEnabled and passesLevel and passesName
             highlight.Enabled = shouldShow
-            local sleeping = isSleepingMob(model)
             local mobBar = mobHealthBars[model]
-            if sleeping then
-                if mobBar then mobBar.Enabled = false end
-            else
-                if not mobBar then
-                    local healthAdornee = model:FindFirstChild("HumanoidRootPart", true)
-                        or model.PrimaryPart or getMobAdornee(model)
-                    mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
-                    mobBar = mobHealthBars[model]
-                end
-                local refreshMobHealth = mobHealthRefresh[model]
-                local lastHealthRefresh = mobHealthLastRefresh[model] or 0
-                if refreshMobHealth and now - lastHealthRefresh >= 0.25 then
-                    refreshMobHealth()
-                    mobHealthLastRefresh[model] = now
-                end
-                if mobBar then
-                    local ratio = mobBar:GetAttribute("HealthRatio") or 0
-                    mobBar.Enabled = shouldShow and ratio > 0
-                end
+            if not mobBar then
+                local healthAdornee = model:FindFirstChild("HumanoidRootPart", true)
+                    or model.PrimaryPart or getMobAdornee(model)
+                mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
+                mobBar = mobHealthBars[model]
+            end
+            local refreshMobHealth = mobHealthRefresh[model]
+            local lastHealthRefresh = mobHealthLastRefresh[model] or 0
+            if refreshMobHealth and now - lastHealthRefresh >= 0.25 then
+                refreshMobHealth()
+                mobHealthLastRefresh[model] = now
+            end
+            if mobBar then
+                local ratio = mobBar:GetAttribute("HealthRatio") or 0
+                mobBar.Enabled = shouldShow and ratio > 0
             end
             highlight.FillColor = config.MobESPColor
             highlight.OutlineColor = PALETTE.blue2
@@ -3777,7 +3703,7 @@ RunService:BindToRenderStep(
 	end
 )
 --------------------------------------------------
--- AUTO ARMADURA (MODO EXPERIMENTAL / DIAGNÓSTICO)
+-- AUTO ARMADURA (AINDA SEM INTEGRAÇÃO COM O INVENTÁRIO DO JOGO)
 -- PRIMAL: Evolved
 --
 -- Regras preparadas:
