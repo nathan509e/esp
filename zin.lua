@@ -58,6 +58,7 @@ local config = {
 	--------------------------------------------------
 
 	AimbotEnabled = false,
+	AutoArmorEnabled = true, -- AUTO ARMOR ligado por padrão
 
 	-- raio em pixels
 	AimbotFOV = 220,
@@ -3286,7 +3287,32 @@ fovStroke.Parent =
 main.Visible =
 	false
 
--- Bind de alta prioridade: evita que o RightShift seja consumido por outros controles.
+-- Menu: alternância imediata e cursor mantido visível enquanto a janela estiver aberta.
+local menuMouseState = nil
+
+local function setSettingsMenuVisible(visible)
+    main.Visible = visible
+    if visible then
+        if not menuMouseState then
+            menuMouseState = {
+                behavior = UserInputService.MouseBehavior,
+                icon = UserInputService.MouseIconEnabled,
+            }
+        end
+        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        UserInputService.MouseIconEnabled = true
+    else
+        local previous = menuMouseState
+        UserInputService.MouseBehavior = previous and previous.behavior or Enum.MouseBehavior.Default
+        if previous then
+            UserInputService.MouseIconEnabled = previous.icon
+        else
+            UserInputService.MouseIconEnabled = true
+        end
+        menuMouseState = nil
+    end
+end
+
 pcall(function()
     ContextActionService:UnbindAction("ToggleESPSettingsRightShift")
 end)
@@ -3295,27 +3321,7 @@ ContextActionService:BindActionAtPriority(
     "ToggleESPSettingsRightShift",
     function(_, inputState)
         if inputState == Enum.UserInputState.Begin then
-            main.Visible = not main.Visible
-            if main.Visible then
-                if not _G.__ESPPreviousMouseState then
-                    _G.__ESPPreviousMouseState = {
-                        behavior = UserInputService.MouseBehavior,
-                        icon = UserInputService.MouseIconEnabled
-                    }
-                end
-                UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-                UserInputService.MouseIconEnabled = true
-            else
-                local previous = _G.__ESPPreviousMouseState
-                if previous then
-                    UserInputService.MouseBehavior = previous.behavior or Enum.MouseBehavior.Default
-                    UserInputService.MouseIconEnabled = previous.icon ~= false
-                    _G.__ESPPreviousMouseState = nil
-                else
-                    UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-                    UserInputService.MouseIconEnabled = true
-                end
-            end
+            setSettingsMenuVisible(not main.Visible)
         end
         return Enum.ContextActionResult.Sink
     end,
@@ -3323,6 +3329,19 @@ ContextActionService:BindActionAtPriority(
     3000,
     Enum.KeyCode.RightShift
 )
+
+-- Alguns jogos reocultam o cursor durante o frame. Reaplica o estado
+-- somente enquanto o menu está aberto, sem disputar o mouse quando fechado.
+RunService.RenderStepped:Connect(function()
+    if main.Visible then
+        if UserInputService.MouseBehavior ~= Enum.MouseBehavior.Default then
+            UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        end
+        if not UserInputService.MouseIconEnabled then
+            UserInputService.MouseIconEnabled = true
+        end
+    end
+end)
 
 UserInputService.InputBegan:Connect(
 	function(input, processed)
@@ -3683,6 +3702,59 @@ dinosTab.MouseButton1Click:Connect(function() selectHUDTab("DINOS") end)
 selectHUDTab("JOGADORES")
 
 --------------------------------------------------
+-- CONTROLE AUTO ARMOR (CHECKBOX)
+--------------------------------------------------
+local armorToggleFrame = Instance.new("Frame")
+armorToggleFrame.Name = "AutoArmorToggle"
+armorToggleFrame.Position = UDim2.fromOffset(390, 12)
+armorToggleFrame.Size = UDim2.fromOffset(210, 48)
+armorToggleFrame.BackgroundColor3 = PALETTE.navy1
+armorToggleFrame.BackgroundTransparency = 0.12
+armorToggleFrame.BorderSizePixel = 0
+armorToggleFrame.Parent = playerPage
+local armorToggleCorner = Instance.new("UICorner")
+armorToggleCorner.CornerRadius = UDim.new(0, 7)
+armorToggleCorner.Parent = armorToggleFrame
+local armorToggleStroke = Instance.new("UIStroke")
+armorToggleStroke.Color = PALETTE.violet3
+armorToggleStroke.Transparency = 0.35
+armorToggleStroke.Parent = armorToggleFrame
+
+local armorCheckbox = Instance.new("TextButton")
+armorCheckbox.Name = "Checkbox"
+armorCheckbox.Position = UDim2.fromOffset(10, 12)
+armorCheckbox.Size = UDim2.fromOffset(24, 24)
+armorCheckbox.BackgroundColor3 = config.AutoArmorEnabled and PALETTE.violet3 or PALETTE.navy0
+armorCheckbox.BorderSizePixel = 0
+armorCheckbox.Font = Enum.Font.GothamBold
+armorCheckbox.Text = config.AutoArmorEnabled and "✓" or ""
+armorCheckbox.TextColor3 = Color3.new(1, 1, 1)
+armorCheckbox.TextSize = 16
+armorCheckbox.AutoButtonColor = true
+armorCheckbox.Parent = armorToggleFrame
+local armorCheckboxCorner = Instance.new("UICorner")
+armorCheckboxCorner.CornerRadius = UDim.new(0, 5)
+armorCheckboxCorner.Parent = armorCheckbox
+
+local armorToggleLabel = Instance.new("TextLabel")
+armorToggleLabel.BackgroundTransparency = 1
+armorToggleLabel.Position = UDim2.fromOffset(43, 0)
+armorToggleLabel.Size = UDim2.new(1, -50, 1, 0)
+armorToggleLabel.Font = Enum.Font.GothamBold
+armorToggleLabel.Text = "AUTO ARMOR"
+armorToggleLabel.TextColor3 = PALETTE.blue2
+armorToggleLabel.TextSize = 12
+armorToggleLabel.TextXAlignment = Enum.TextXAlignment.Left
+armorToggleLabel.Parent = armorToggleFrame
+
+armorCheckbox.MouseButton1Click:Connect(function()
+    config.AutoArmorEnabled = not config.AutoArmorEnabled
+    armorCheckbox.Text = config.AutoArmorEnabled and "✓" or ""
+    armorCheckbox.BackgroundColor3 = config.AutoArmorEnabled and PALETTE.violet3 or PALETTE.navy0
+    armorToggleLabel.TextColor3 = config.AutoArmorEnabled and PALETTE.blue2 or Color3.fromRGB(125, 130, 150)
+end)
+
+--------------------------------------------------
 -- UPDATE ESP
 --------------------------------------------------
 
@@ -3782,6 +3854,10 @@ end
 -- MAIN LOOP
 --------------------------------------------------
 
+-- Atualizações do ESP rodam fora do callback de renderização para não atrasar
+-- a abertura do menu nem bloquear a resposta visual do RightShift.
+local espUpdateRunning = false
+
 -- Executa depois da câmera padrão do Roblox para evitar disputa de CFrame.
 RunService:BindToRenderStep(
 	"PlayerTools_MainUpdate",
@@ -3799,198 +3875,154 @@ RunService:BindToRenderStep(
 
 		if espAccumulator >= config.ESPUpdateInterval then
 			espAccumulator = 0
-			updateESP()
+			if not espUpdateRunning then
+				espUpdateRunning = true
+				task.spawn(function()
+					pcall(updateESP)
+					espUpdateRunning = false
+				end)
+			end
 		end
 	end
 )
 --------------------------------------------------
--- AUTO ARMADURA - INTEGRAÇÃO COM BadWaveInventory
--- Deixe o cursor sobre uma armadura reserva. Quando a peça equipada
--- correspondente chegar a 20% ou menos, o script pressiona E uma vez.
--- Não clica no inventário e não abre menus.
+-- AUTO ARMOR - TROCA AUTOMÁTICA PELO INVENTÁRIO BadWave
+-- Substitui o sistema antigo de hover/tooltip/tecla E.
+-- Quando uma peça equipada chega a 20%, equipa a melhor reserva
+-- correspondente encontrada em qualquer slot do Grid.
 --------------------------------------------------
 
 local AUTO_ARMOR = {
-    Enabled = true,
     SwapPercent = 0.20,
-    ScanInterval = 0.25,
-    ActionCooldown = 1.25,
+    ScanInterval = 1.25,
+    Cooldown = 2.5,
 }
 
-local ARMOR_EQUIP_SLOT = {
-    head = 1, helmet = 1,
-    chest = 2, torso = 2, body = 2,
-    hands = 3, hand = 3, gloves = 3,
-    legs = 4, leggings = 4,
-    feet = 5, boots = 5,
+local ArmorSlots = {
+    [1] = {"helmet", "head", "capacete"},
+    [2] = {"chest", "torso", "body", "peitoral"},
+    [3] = {"gauntlet", "glove", "hand", "luva"},
+    [4] = {"legging", "leg", "perna"},
+    [5] = {"boot", "feet", "bota"},
 }
 
-local armorLastAction = 0
-local armorLastAttempt = 0
-local armorLastSlot = nil
+local MoveItemRemote = game:GetService("ReplicatedStorage")
+    :WaitForChild("BadWave")
+    :WaitForChild("Remotes")
+    :WaitForChild("MoveItem")
+
+local armorLastSwap = {}
 local armorScanAccumulator = 0
+local armorCachedPage, armorCachedEquip, armorCachedGrid
 
-local function armorFind(root, ...)
-    local current = root
-    for _, name in ipairs({...}) do
-        if not current then return nil end
-        current = current:FindFirstChild(name)
+local function armorGetUI()
+    local guiRoot = localPlayer:FindFirstChild("PlayerGui")
+    local inventory = guiRoot and guiRoot:FindFirstChild("BadWaveInventory")
+    local canvas = inventory and inventory:FindFirstChild("Canvas")
+    local window = canvas and canvas:FindFirstChild("Window")
+    return window and window:FindFirstChild("InventoryPage")
+end
+
+local function armorRefreshCache()
+    local page = armorGetUI()
+    if not page then return false end
+
+    if page ~= armorCachedPage or not armorCachedEquip or not armorCachedGrid
+        or not armorCachedEquip.Parent or not armorCachedGrid.Parent then
+        armorCachedPage = page
+        armorCachedEquip = page:FindFirstChild("YouPanel", true)
+        local playerPanel = page:FindFirstChild("PlayerPanel", true)
+        local content = playerPanel and playerPanel:FindFirstChild("InventoryContent", true)
+        armorCachedGrid = content and content:FindFirstChild("Grid", true)
     end
-    return current
+
+    return armorCachedEquip ~= nil and armorCachedGrid ~= nil
 end
 
-local function armorNormalizeName(value)
-    return tostring(value or ""):lower():gsub("[^%w]", "")
-end
-
-local function armorReadTooltip(tooltip)
-    local section1 = armorFind(tooltip, "Canvas", "Tooltip", "ItemBox",
-        "Content", "Section1")
-    local lines = armorFind(tooltip, "Canvas", "Tooltip", "ItemBox",
-        "Content", "Section2", "Lines")
-    if not section1 or not lines then return nil end
-
-    local itemName, categoryText = "", ""
-    for _, child in ipairs(section1:GetChildren()) do
-        if child:IsA("TextLabel") then
-            local candidate = tostring(child.Text or "")
-            local lower = candidate:lower()
-            if lower:find("armor", 1, true) then
-                categoryText = lower
-            elseif itemName == "" and candidate ~= "" then
-                itemName = candidate
-            end
-        end
-    end
-    if itemName == "" or categoryText == "" then return nil end
-
-    categoryText = categoryText:gsub("·", " "):gsub("%-", " ")
-    local category = categoryText:match("armor%s+([%a]+)")
-    if not category then return nil end
-    category = category:lower()
-
-    local durabilityText = tostring(lines.Text or ""):lower():gsub(",", ".")
-    local current, maximum = durabilityText:match(
-        "durability%s*:%s*([%d%.]+)%s*/%s*([%d%.]+)"
-    )
-    current, maximum = tonumber(current), tonumber(maximum)
-    if not current or not maximum or maximum <= 0 or current < 0
-        or current > maximum then return nil end
-
-    return itemName, category, current, maximum
-end
-
-local function armorGetEquippedRatio(slot)
+local function armorGetDurability(slot)
     if not slot then return nil end
-    local bar = slot:FindFirstChild("Durability")
-    local fill = bar and bar:FindFirstChild("Fill")
-    if not fill or not bar then return nil end
+    local durability = slot:FindFirstChild("Durability", true)
+    local fill = durability and durability:FindFirstChild("Fill", true)
+    if not fill or not fill:IsA("GuiObject") then return nil end
 
     local ratio = fill.Size.X.Scale
-    if bar.AbsoluteSize.X > 0 then
-        local absoluteRatio = fill.AbsoluteSize.X / bar.AbsoluteSize.X
-        if ratio <= 0 or ratio > 1 then ratio = absoluteRatio end
+    if type(ratio) ~= "number" or ratio < 0 or ratio > 1 then
+        if durability.AbsoluteSize.X <= 0 then return nil end
+        ratio = fill.AbsoluteSize.X / durability.AbsoluteSize.X
     end
-    if type(ratio) ~= "number" or ratio < 0 or ratio > 1 then return nil end
+    if ratio < 0 or ratio > 1 then return nil end
     return ratio
 end
 
-local function armorGetHoveredSlot(grid, mouse)
-    if not grid then return nil end
-    for _, slot in ipairs(grid:GetChildren()) do
-        if slot:IsA("GuiButton") and slot.Visible
-            and slot:GetAttribute("BWContainer") == "inv" then
-            local p, size = slot.AbsolutePosition, slot.AbsoluteSize
-            if mouse.X >= p.X and mouse.X <= p.X + size.X
-                and mouse.Y >= p.Y and mouse.Y <= p.Y + size.Y then
-                return slot
+local function armorGetName(slot)
+    local label = slot and slot:FindFirstChild("ItemName", true)
+    if label and label:IsA("TextLabel") then
+        return string.lower(label.Text or "")
+    end
+    return ""
+end
+
+local function armorNameMatches(name, equipIndex)
+    for _, keyword in ipairs(ArmorSlots[equipIndex] or {}) do
+        if string.find(name, keyword, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function armorFindBestReserve(equipIndex)
+    local bestSlot, bestDurability = nil, AUTO_ARMOR.SwapPercent
+
+    -- GetChildren percorre todos os slots diretos do Grid, sem limitar aos primeiros.
+    for _, item in ipairs(armorCachedGrid:GetChildren()) do
+        if item:IsA("GuiButton") and item:GetAttribute("BWContainer") == "inv" then
+            local slotId = item:GetAttribute("BWSlot")
+            local name = armorGetName(item)
+            local durability = armorGetDurability(item)
+
+            if slotId and name ~= "" and armorNameMatches(name, equipIndex)
+                and durability and durability > bestDurability then
+                bestSlot = slotId
+                bestDurability = durability
             end
         end
     end
-    return nil
+
+    return bestSlot, bestDurability
 end
 
-local function armorPressE()
-    -- Solara pode disponibilizar as funções de teclado do executor.
-    if type(keypress) == "function" and type(keyrelease) == "function" then
-        local ok = pcall(function()
-            keypress(0x45) -- E
-            task.wait(0.05)
-            keyrelease(0x45)
-        end)
-        if ok then return true end
-    end
+local function armorScan()
+    if not config.AutoArmorEnabled or not armorRefreshCache() then return end
 
-    -- Fallback para ambientes que expõem o VirtualInputManager.
-    local ok, input = pcall(function()
-        return game:GetService("VirtualInputManager")
-    end)
-    if not ok or not input then return false end
-    return pcall(function()
-        input:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-        task.wait(0.05)
-        input:SendKeyEvent(false, Enum.KeyCode.E, false, game)
-    end)
-end
+    for equipIndex = 1, 5 do
+        local equipped = armorCachedEquip:FindFirstChild("equip_" .. equipIndex, true)
+        local equippedDurability = armorGetDurability(equipped)
 
-local function armorTryHoverSwap()
-    if not AUTO_ARMOR.Enabled then return end
-
-    local inventory = playerGui:FindFirstChild("BadWaveInventory")
-    local tooltip = playerGui:FindFirstChild("BadWaveTooltip")
-    if not inventory or not tooltip then return end
-
-    local page = armorFind(inventory, "Canvas", "Window", "InventoryPage")
-    local grid = armorFind(page, "PlayerPanel", "InventoryContent", "Grid")
-    local equipped = page and page:FindFirstChild("YouPanel")
-    if not grid or not equipped then return end
-
-    local mouse = UserInputService:GetMouseLocation()
-    local reserve = armorGetHoveredSlot(grid, mouse)
-    if not reserve then
-        armorLastSlot = nil
-        return
-    end
-
-    -- Confirma que o tooltip pertence ao mesmo item que está sob o cursor.
-    local itemName, category, reserveCurrent, reserveMaximum = armorReadTooltip(tooltip)
-    if not itemName then return end
-    local slotName = reserve:FindFirstChild("ItemName")
-    if not slotName or armorNormalizeName(slotName.Text) ~= armorNormalizeName(itemName) then
-        return
-    end
-
-    local equipIndex = ARMOR_EQUIP_SLOT[category]
-    if not equipIndex then return end
-    if reserveCurrent <= reserveMaximum * AUTO_ARMOR.SwapPercent then return end
-
-    local worn = equipped:FindFirstChild("equip_" .. tostring(equipIndex))
-    local wornRatio = armorGetEquippedRatio(worn)
-    if not wornRatio or wornRatio > AUTO_ARMOR.SwapPercent then return end
-
-    local now = os.clock()
-    local slotId = reserve:GetAttribute("BWSlot")
-    if slotId == nil then return end
-    if armorLastSlot == slotId then return end
-    if now - armorLastAttempt < AUTO_ARMOR.ActionCooldown then return end
-
-    -- Revalida cursor/slot imediatamente antes de enviar E.
-    local currentMouse = UserInputService:GetMouseLocation()
-    local p, size = reserve.AbsolutePosition, reserve.AbsoluteSize
-    if not reserve.Parent or not reserve.Visible
-        or currentMouse.X < p.X or currentMouse.X > p.X + size.X
-        or currentMouse.Y < p.Y or currentMouse.Y > p.Y + size.Y then return end
-
-    armorLastAttempt = now
-    if armorPressE() then
-        armorLastAction = os.clock()
-        armorLastSlot = slotId
+        if equippedDurability and equippedDurability <= AUTO_ARMOR.SwapPercent then
+            local now = os.clock()
+            if not armorLastSwap[equipIndex] or now - armorLastSwap[equipIndex] >= AUTO_ARMOR.Cooldown then
+                local reserveSlot = armorFindBestReserve(equipIndex)
+                if reserveSlot then
+                    local sent = pcall(function()
+                        MoveItemRemote:FireServer("inv", reserveSlot, "equip", equipIndex, 1)
+                    end)
+                    if sent then
+                        armorLastSwap[equipIndex] = now
+                        print("[AUTO ARMOR] Reserva equipada no slot", equipIndex, "inventário", reserveSlot)
+                    end
+                end
+            end
+        end
     end
 end
 
 RunService.Heartbeat:Connect(function(dt)
+    if not config.AutoArmorEnabled then return end
     armorScanAccumulator += dt
     if armorScanAccumulator < AUTO_ARMOR.ScanInterval then return end
     armorScanAccumulator = 0
-    pcall(armorTryHoverSwap)
+    pcall(armorScan)
 end)
+
+print("[AUTO ARMOR] Sistema iniciado - estado:", config.AutoArmorEnabled and "ATIVADO" or "DESATIVADO")
