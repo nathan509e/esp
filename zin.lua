@@ -640,6 +640,54 @@ local function isIgnoredMobPartName(name)
         or normalized == "saddle"
 end
 
+-- Exclui sleepers pelo nome e por atributos/estados usados pelo jogo.
+local function isSleeperModel(model)
+    if not model then return false end
+    local function sleeperName(value)
+        local token = normalizeMobToken(value)
+        return token == "sleeper" or token == "sleeping" or token == "asleep"
+            or token == "sleep" or token:find("sleeper", 1, true) ~= nil
+            or token:find("sleeping", 1, true) ~= nil
+    end
+    local current = model
+    while current and current ~= workspace do
+        if sleeperName(current.Name) then return true end
+        local ok, attrs = pcall(function() return current:GetAttributes() end)
+        if ok and attrs then
+            for key, value in pairs(attrs) do
+                local k = normalizeMobToken(key)
+                if (k == "sleeper" or k == "issleeper" or k == "sleeping"
+                    or k == "issleeping" or k == "isasleep")
+                    and (value == true or (type(value) == "string" and sleeperName(value))) then
+                    return true
+                end
+                if (k == "state" or k == "status" or k == "sleepstate")
+                    and type(value) == "string" and sleeperName(value) then return true end
+            end
+        end
+        current = current.Parent
+    end
+    local ok, descendants = pcall(function() return model:GetDescendants() end)
+    if ok then
+        for _, obj in ipairs(descendants) do
+            if sleeperName(obj.Name) then return true end
+            local attrsOk, attrs = pcall(function() return obj:GetAttributes() end)
+            if attrsOk and attrs then
+                for key, value in pairs(attrs) do
+                    local k = normalizeMobToken(key)
+                    if (k == "sleeper" or k == "issleeper" or k == "sleeping"
+                        or k == "issleeping" or k == "isasleep") and value == true then
+                        return true
+                    end
+                    if (k == "state" or k == "status" or k == "sleepstate")
+                        and type(value) == "string" and sleeperName(value) then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
 local function getCleanMobName(name)
     local cleaned = tostring(name or "")
     -- Remove palavras inteiras, sem apagar sequências dentro de nomes legítimos.
@@ -786,6 +834,10 @@ local function registerMob(model)
     if isPlayerCharacter(model) or mobHighlights[model] then
         return
     end
+    if isSleeperModel(model) then
+        removeMobESP(model)
+        return
+    end
     -- Não registra Gate nem modelos auxiliares Rig/Sela/Saddle em qualquer nível.
     local ancestor = model
     while ancestor and ancestor ~= workspace do
@@ -862,7 +914,7 @@ local mobWorkerRunning = false
 
 local function queueMobModel(model)
     if not config.MobESPEnabled or not model or not model:IsA("Model")
-        or pendingMobSet[model] or mobHighlights[model] then
+        or isSleeperModel(model) or pendingMobSet[model] or mobHighlights[model] then
         return
     end
     pendingMobSet[model] = true
@@ -3594,7 +3646,7 @@ updateESP = function()
 		getHiddenColor()
 
 	for model, highlight in pairs(mobHighlights) do
-        if not model.Parent or not highlight.Parent then
+        if not model.Parent or not highlight.Parent or isSleeperModel(model) then
             removeMobESP(model)
         else
             local levelCache = mobLevelCache[model]
@@ -3703,111 +3755,162 @@ RunService:BindToRenderStep(
 	end
 )
 --------------------------------------------------
--- AUTO ARMADURA (AINDA SEM INTEGRAÇÃO COM O INVENTÁRIO DO JOGO)
--- PRIMAL: Evolved
---
--- Regras preparadas:
---   * Limite de troca: 20% (24.0 / 120.0)
---   * Reserva precisa ter MAIS de 24.0 de durabilidade
---   * Tipo da peça é usado para diferenciar os cinco slots
---
--- IMPORTANTE:
--- O jogo não expõe, nas interfaces visíveis analisadas, uma API pública
--- para ler os dados internos do inventário ou solicitar equipar um item.
--- Esta versão monitora os textos/atributos visíveis da interface e registra
--- os dados encontrados no console. Ela NÃO simula cliques nem chama remotes
--- desconhecidos, para evitar equipar/soltar o item errado.
+-- AUTO ARMADURA - INTEGRAÇÃO COM BadWaveInventory
+-- Deixe o cursor sobre uma reserva: se a peça equipada correspondente
+-- estiver com 20% ou menos, seleciona a reserva e pressiona E.
 --------------------------------------------------
 
 local AUTO_ARMOR = {
     Enabled = true,
-    -- O limite passa a acompanhar a durabilidade máxima exibida no próprio item.
-    -- Ex.: 122.5 de máximo => troca somente em 24.5 ou menos.
-    MaxDurability = nil,
     SwapPercent = 0.20,
-    ScanInterval = 1.0,
+    ScanInterval = 0.12,
+    ActionCooldown = 1.25,
 }
 
-local ARMOR_TYPES = {
-    ["capacete banhado a ouro"] = "Capacete",
-    ["peitoral banhado a ouro"] = "Peitoral",
-    ["leggings banhadas a ouro"] = "Leggings",
-    ["luvas banhadas a ouro"] = "Luvas",
-    ["botas banhadas a ouro"] = "Botas",
+local ARMOR_EQUIP_SLOT = {
+    head = 1, helmet = 1,
+    chest = 2, torso = 2, body = 2,
+    hands = 3, hand = 3, gloves = 3,
+    legs = 4, leggings = 4,
+    feet = 5, boots = 5,
 }
 
-local function getArmorThreshold(maximum)
-    if type(maximum) ~= "number" or maximum <= 0 then
-        return nil
+local armorLastAction = 0
+local armorLastSlot = nil
+local armorScanAccumulator = 0
+
+local function armorFind(root, ...)
+    local current = root
+    for _, name in ipairs({...}) do
+        if not current then return nil end
+        current = current:FindFirstChild(name)
     end
-    return maximum * AUTO_ARMOR.SwapPercent
+    return current
 end
 
-local function normalizeArmorText(value)
-    value = string.lower(tostring(value or ""))
-    value = value:gsub("á", "a"):gsub("à", "a"):gsub("ã", "a")
-    value = value:gsub("é", "e"):gsub("ê", "e")
-    value = value:gsub("í", "i")
-    value = value:gsub("ó", "o"):gsub("ô", "o"):gsub("õ", "o")
-    value = value:gsub("ú", "u"):gsub("ç", "c")
-    return value
+local function armorNumber(value)
+    if value == nil then return nil end
+    local n = tostring(value):lower():gsub(",", "."):match("([%d%.]+)")
+    return n and tonumber(n) or nil
 end
 
-local function getArmorTypeFromText(value)
-    local normalized = normalizeArmorText(value)
-    for itemName, armorType in pairs(ARMOR_TYPES) do
-        if string.find(normalized, normalizeArmorText(itemName), 1, true) then
-            return armorType
+local function armorReadTooltip(tooltip)
+    local title = armorFind(tooltip, "Canvas", "Tooltip", "ItemBox",
+        "Content", "Section1", "TextLabel")
+    local lines = armorFind(tooltip, "Canvas", "Tooltip", "ItemBox",
+        "Content", "Section2", "Lines")
+    if not title or not lines then return nil end
+
+    local titleText = tostring(title.Text or ""):lower()
+    if not titleText:find("armor", 1, true) then return nil end
+    titleText = titleText:gsub("·", " "):gsub("%-", " ")
+    local category = titleText:match("armor%s+([%a]+)")
+    if not category then return nil end
+    category = category:lower()
+
+    local durabilityText = tostring(lines.Text or ""):lower():gsub(",", ".")
+    local current, maximum = durabilityText:match(
+        "durability%s*:%s*([%d%.]+)%s*/%s*([%d%.]+)"
+    )
+    current, maximum = tonumber(current), tonumber(maximum)
+    if not current or not maximum or maximum <= 0 or current < 0 then return nil end
+    return category, current, maximum
+end
+
+local function armorGetEquippedRatio(slot)
+    if not slot then return nil end
+    local bar = slot:FindFirstChild("Durability")
+    local fill = bar and bar:FindFirstChild("Fill")
+    if not fill or not bar then return nil end
+
+    local ratio = fill.Size.X.Scale
+    if ratio == 0 and bar.AbsoluteSize.X > 0 then
+        ratio = fill.AbsoluteSize.X / bar.AbsoluteSize.X
+    end
+    if type(ratio) ~= "number" or ratio < 0 or ratio > 1 then return nil end
+    return ratio
+end
+
+local function armorGetHoveredSlot(grid, mouse)
+    if not grid then return nil end
+    for _, slot in ipairs(grid:GetChildren()) do
+        if slot:IsA("GuiButton") and slot.Visible
+            and slot:GetAttribute("BWContainer") == "inv" then
+            local p, s = slot.AbsolutePosition, slot.AbsoluteSize
+            if mouse.X >= p.X and mouse.X <= p.X + s.X
+                and mouse.Y >= p.Y and mouse.Y <= p.Y + s.Y then
+                return slot
+            end
         end
     end
     return nil
 end
 
-local function parseDurability(value)
-    -- Aceita tanto "Durability: 120 / 120" quanto "Durabilidade: 120,0 / 120,0".
-    -- A leitura é case-insensitive e devolve atual + máximo.
-    local normalized = tostring(value or ""):lower():gsub(",", ".")
-    local current, maximum = normalized:match("durability%s*:%s*([%d%.]+)%s*/%s*([%d%.]+)")
-    if not current then
-        current, maximum = normalized:match("durabilidade%s*:%s*([%d%.]+)%s*/%s*([%d%.]+)")
-    end
-    if not current then
-        current, maximum = normalized:match("([%d%.]+)%s*/%s*([%d%.]+)")
-    end
-    if current and maximum then
-        local currentNumber = tonumber(current)
-        local maximumNumber = tonumber(maximum)
-        if currentNumber and maximumNumber and maximumNumber > 0
-            and currentNumber >= 0 and currentNumber <= maximumNumber then
-            return currentNumber, maximumNumber
-        end
-    end
-    return nil, nil
+local function armorPressE()
+    local ok, input = pcall(function()
+        return game:GetService("VirtualInputManager")
+    end)
+    if not ok or not input then return false end
+    return pcall(function()
+        input:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+        task.wait(0.04)
+        input:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+    end)
 end
 
--- Escolhe apenas reservas do mesmo tipo e acima do limite de 20%.
--- Esta função fica pronta para ser ligada à fonte real de itens do jogo.
-local function chooseArmorReplacement(armorType, inventoryItems)
-    local bestItem = nil
-    local bestDurability = 0
+local function armorTryHoverSwap()
+    if not AUTO_ARMOR.Enabled then return end
+    local inventory = playerGui:FindFirstChild("BadWaveInventory")
+    local tooltip = playerGui:FindFirstChild("BadWaveTooltip")
+    if not inventory or not tooltip then return end
 
-    for _, item in ipairs(inventoryItems or {}) do
-        local threshold = getArmorThreshold(item.maxDurability)
-        if item.type == armorType and type(item.durability) == "number"
-            and threshold and item.durability > threshold then
-            if item.durability > bestDurability then
-                bestItem = item
-                bestDurability = item.durability
-            end
-        end
+    local page = armorFind(inventory, "Canvas", "Window", "InventoryPage")
+    local grid = armorFind(page, "PlayerPanel", "InventoryContent", "Grid")
+    local equipped = page and page:FindFirstChild("YouPanel")
+    if not grid or not equipped then return end
+
+    local reserve = armorGetHoveredSlot(grid, UserInputService:GetMouseLocation())
+    if not reserve then
+        armorLastSlot = nil
+        return
     end
 
-    return bestItem
+    -- A categoria e a durabilidade vêm do tooltip real do item sob o cursor.
+    local category, reserveCurrent, reserveMaximum = armorReadTooltip(tooltip)
+    if not category then return end
+    local equipIndex = ARMOR_EQUIP_SLOT[category]
+    if not equipIndex then return end
+    if reserveCurrent <= reserveMaximum * AUTO_ARMOR.SwapPercent then return end
+
+    local worn = equipped:FindFirstChild("equip_" .. tostring(equipIndex))
+    local wornRatio = armorGetEquippedRatio(worn)
+    if not wornRatio or wornRatio > AUTO_ARMOR.SwapPercent then return end
+
+    local now = os.clock()
+    local slotId = reserve:GetAttribute("BWSlot")
+    if now - armorLastAction < AUTO_ARMOR.ActionCooldown or armorLastSlot == slotId then
+        return
+    end
+
+    -- Só ativa o botão da reserva que continua exatamente sob o cursor.
+    local mouse = UserInputService:GetMouseLocation()
+    local p, s = reserve.AbsolutePosition, reserve.AbsoluteSize
+    if not reserve.Parent or not reserve.Visible
+        or mouse.X < p.X or mouse.X > p.X + s.X
+        or mouse.Y < p.Y or mouse.Y > p.Y + s.Y then return end
+
+    local activated = pcall(function() reserve:Activate() end)
+    if not activated then return end
+    task.wait(0.08)
+    if armorPressE() then
+        armorLastAction = os.clock()
+        armorLastSlot = slotId
+    end
 end
 
--- A leitura de inventário e a seleção de reserva ainda não estão ligadas
--- a uma ação automática de equipamento. Este script não contém loops de diagnóstico,
--- print() ou warn() para despejar dados repetidamente no console F9.
--- As funções de identificação e seleção acima ficam preservadas para a integração
--- quando o mecanismo de seleção do slot do jogo estiver confirmado.
-
+RunService.Heartbeat:Connect(function(dt)
+    armorScanAccumulator += dt
+    if armorScanAccumulator < AUTO_ARMOR.ScanInterval then return end
+    armorScanAccumulator = 0
+    pcall(armorTryHoverSwap)
+end)
