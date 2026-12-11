@@ -605,6 +605,7 @@ local mobLevelCache = {}
 
 local function removeMobESP(model)
     mobLevelCache[model] = nil
+    mobSleeperCache[model] = nil
     mobSearchNameCache[model] = nil
     mobHealthLastRefresh[model] = nil
     if mobHighlights[model] then
@@ -640,18 +641,31 @@ local function isIgnoredMobPartName(name)
         or normalized == "saddle"
 end
 
--- Exclui sleepers pelo nome e por atributos/estados usados pelo jogo.
+-- Filtro leve de sleepers: verifica somente o próprio modelo e seus ancestrais.
+-- Nunca usa GetDescendants aqui, pois essa função é chamada durante a descoberta
+-- de modelos e não deve percorrer rigs inteiros repetidamente.
+local mobSleeperCache = setmetatable({}, {__mode = "k"})
+
 local function isSleeperModel(model)
     if not model then return false end
+    local cached = mobSleeperCache[model]
+    if cached ~= nil then return cached end
+
     local function sleeperName(value)
         local token = normalizeMobToken(value)
         return token == "sleeper" or token == "sleeping" or token == "asleep"
             or token == "sleep" or token:find("sleeper", 1, true) ~= nil
             or token:find("sleeping", 1, true) ~= nil
     end
+
+    local result = false
     local current = model
     while current and current ~= workspace do
-        if sleeperName(current.Name) then return true end
+        if sleeperName(current.Name) then
+            result = true
+            break
+        end
+
         local ok, attrs = pcall(function() return current:GetAttributes() end)
         if ok and attrs then
             for key, value in pairs(attrs) do
@@ -659,33 +673,22 @@ local function isSleeperModel(model)
                 if (k == "sleeper" or k == "issleeper" or k == "sleeping"
                     or k == "issleeping" or k == "isasleep")
                     and (value == true or (type(value) == "string" and sleeperName(value))) then
-                    return true
+                    result = true
+                    break
                 end
                 if (k == "state" or k == "status" or k == "sleepstate")
-                    and type(value) == "string" and sleeperName(value) then return true end
-            end
-        end
-        current = current.Parent
-    end
-    local ok, descendants = pcall(function() return model:GetDescendants() end)
-    if ok then
-        for _, obj in ipairs(descendants) do
-            if sleeperName(obj.Name) then return true end
-            local attrsOk, attrs = pcall(function() return obj:GetAttributes() end)
-            if attrsOk and attrs then
-                for key, value in pairs(attrs) do
-                    local k = normalizeMobToken(key)
-                    if (k == "sleeper" or k == "issleeper" or k == "sleeping"
-                        or k == "issleeping" or k == "isasleep") and value == true then
-                        return true
-                    end
-                    if (k == "state" or k == "status" or k == "sleepstate")
-                        and type(value) == "string" and sleeperName(value) then return true end
+                    and type(value) == "string" and sleeperName(value) then
+                    result = true
+                    break
                 end
             end
         end
+        if result then break end
+        current = current.Parent
     end
-    return false
+
+    mobSleeperCache[model] = result
+    return result
 end
 
 local function getCleanMobName(name)
@@ -939,9 +942,21 @@ local function queueMobModel(model)
 end
 
 local function queueMobAncestors(instance)
+    local token = normalizeMobToken(instance.Name)
+    local sleeperDescendant = token == "sleeper" or token == "sleeping"
+        or token == "asleep" or token == "sleep"
+
     local current = instance
     while current and current ~= workspace do
-        if current:IsA("Model") then queueMobModel(current) end
+        if current:IsA("Model") then
+            if sleeperDescendant then
+                mobSleeperCache[current] = true
+                removeMobESP(current)
+                mobSleeperCache[current] = true
+            else
+                queueMobModel(current)
+            end
+        end
         current = current.Parent
     end
 end
@@ -3646,7 +3661,7 @@ updateESP = function()
 		getHiddenColor()
 
 	for model, highlight in pairs(mobHighlights) do
-        if not model.Parent or not highlight.Parent or isSleeperModel(model) then
+        if not model.Parent or not highlight.Parent then
             removeMobESP(model)
         else
             local levelCache = mobLevelCache[model]
@@ -3763,7 +3778,7 @@ RunService:BindToRenderStep(
 local AUTO_ARMOR = {
     Enabled = true,
     SwapPercent = 0.20,
-    ScanInterval = 0.12,
+    ScanInterval = 0.25,
     ActionCooldown = 1.25,
 }
 
@@ -3795,16 +3810,27 @@ local function armorNumber(value)
 end
 
 local function armorReadTooltip(tooltip)
-    local title = armorFind(tooltip, "Canvas", "Tooltip", "ItemBox",
-        "Content", "Section1", "TextLabel")
+    local section1 = armorFind(tooltip, "Canvas", "Tooltip", "ItemBox",
+        "Content", "Section1")
     local lines = armorFind(tooltip, "Canvas", "Tooltip", "ItemBox",
         "Content", "Section2", "Lines")
-    if not title or not lines then return nil end
+    if not section1 or not lines then return nil end
 
-    local titleText = tostring(title.Text or ""):lower()
-    if not titleText:find("armor", 1, true) then return nil end
-    titleText = titleText:gsub("·", " "):gsub("%-", " ")
-    local category = titleText:match("armor%s+([%a]+)")
+    -- O primeiro TextLabel é o nome (ex.: PLATED HELMET).
+    -- O segundo é a categoria (ex.: Armor · Head).
+    local categoryText = ""
+    for _, child in ipairs(section1:GetChildren()) do
+        if child:IsA("TextLabel") then
+            local candidate = tostring(child.Text or ""):lower()
+            if candidate:find("armor", 1, true) then
+                categoryText = candidate
+                break
+            end
+        end
+    end
+    if categoryText == "" then return nil end
+    categoryText = categoryText:gsub("·", " "):gsub("%-", " ")
+    local category = categoryText:match("armor%s+([%a]+)")
     if not category then return nil end
     category = category:lower()
 
@@ -3846,6 +3872,24 @@ local function armorGetHoveredSlot(grid, mouse)
     return nil
 end
 
+local function armorClickReserve(slot)
+    local ok, input = pcall(function()
+        return game:GetService("VirtualInputManager")
+    end)
+    if not ok or not input then
+        -- Fallback para ambientes que permitem ativar o botão diretamente.
+        return pcall(function() slot:Activate() end)
+    end
+
+    local center = slot.AbsolutePosition + (slot.AbsoluteSize / 2)
+    local clicked = pcall(function()
+        input:SendMouseButtonEvent(center.X, center.Y, 0, true, game, 0)
+        task.wait(0.035)
+        input:SendMouseButtonEvent(center.X, center.Y, 0, false, game, 0)
+    end)
+    return clicked
+end
+
 local function armorPressE()
     local ok, input = pcall(function()
         return game:GetService("VirtualInputManager")
@@ -3853,7 +3897,7 @@ local function armorPressE()
     if not ok or not input then return false end
     return pcall(function()
         input:SendKeyEvent(true, Enum.KeyCode.E, false, game)
-        task.wait(0.04)
+        task.wait(0.045)
         input:SendKeyEvent(false, Enum.KeyCode.E, false, game)
     end)
 end
@@ -3899,9 +3943,9 @@ local function armorTryHoverSwap()
         or mouse.X < p.X or mouse.X > p.X + s.X
         or mouse.Y < p.Y or mouse.Y > p.Y + s.Y then return end
 
-    local activated = pcall(function() reserve:Activate() end)
+    local activated = armorClickReserve(reserve)
     if not activated then return end
-    task.wait(0.08)
+    task.wait(0.10)
     if armorPressE() then
         armorLastAction = os.clock()
         armorLastSlot = slotId
