@@ -25,6 +25,8 @@ local PALETTE = {
     violet4 = Color3.fromRGB(111, 116, 205), -- #6F74CD
     ally = Color3.fromRGB(99, 154, 197),     -- #639AC5
     mob = Color3.fromRGB(32, 75, 108),       -- #204B6C
+    allyGreen = Color3.fromRGB(144, 238, 144), -- verde-claro para aliados
+    enemyPurple = Color3.fromRGB(190, 145, 255), -- roxo-claro para dinos inimigos
 }
 
 --------------------------------------------------
@@ -42,9 +44,10 @@ local config = {
 	HiddenHue = 0,
 	AllyColor = PALETTE.ally,
     MobESPEnabled = true,
-    MobESPColor = PALETTE.mob,
+    MobESPColor = PALETTE.enemyPurple,
     MobMinLevel = 0,
     MobNameFilter = "",
+    MobShowAllies = true,
 
 	FillIntensity = 0.35,
 	OutlineTransparency = 0,
@@ -393,6 +396,13 @@ local function createVerticalHealthBar(model, targetTable, adornee)
             return
         end
         local ratio = math.clamp(current / maximum, 0, 1)
+        -- Mantém a barra proporcional ao ESP: reduz suavemente quando a criatura/jogador se afasta.
+        local currentCamera = workspace.CurrentCamera
+        if currentCamera and adornee and adornee.Parent then
+            local distance = (currentCamera.CFrame.Position - adornee.Position).Magnitude
+            local distanceScale = math.clamp(28 / math.max(distance, 1), 0.25, 1)
+            billboard.Size = UDim2.fromOffset(9 * distanceScale, pixelHeight * distanceScale)
+        end
         billboard:SetAttribute("HealthRatio", ratio)
         fill.Size = UDim2.fromScale(1, ratio)
         fill.BackgroundColor3 = Color3.fromRGB(235, 65, 65):Lerp(
@@ -602,6 +612,85 @@ local function isPlayerCharacter(model)
     return false
 end
 
+local function normalizeMobToken(name)
+    return string.lower(tostring(name or "")):gsub("[^%w]", "")
+end
+
+-- Identifica o dono/tribo de dinos quando o jogo expõe esses dados como atributos ou Values.
+local function getMobOwner(model)
+    local ownerKeys = { owner = true, ownername = true, owneruser = true, owneruserid = true,
+        tamer = true, tamername = true, tameruserid = true, tribeowner = true, playerowner = true }
+    local current = model
+    while current and current ~= workspace do
+        local ok, attributes = pcall(function() return current:GetAttributes() end)
+        if ok and attributes then
+            for key, value in pairs(attributes) do
+                local normalized = normalizeMobToken(key)
+                if ownerKeys[normalized] and value ~= nil then return tostring(value) end
+            end
+        end
+        for _, child in ipairs(current:GetChildren()) do
+            local normalized = normalizeMobToken(child.Name)
+            if ownerKeys[normalized] then
+                if child:IsA("ObjectValue") and child.Value then return child.Value.Name end
+                if child:IsA("StringValue") or child:IsA("IntValue") or child:IsA("NumberValue") then
+                    return tostring(child.Value)
+                end
+            end
+        end
+        current = current.Parent
+    end
+    return nil
+end
+
+local function isAlliedMob(model)
+    -- Se o jogo identifica equipe/tribo por atributo, compara com os dados locais.
+    local relationKeys = {"Team", "TeamId", "Tribe", "TribeId", "Faction", "FactionId"}
+    for _, key in ipairs(relationKeys) do
+        local mobValue = model:GetAttribute(key)
+        local localValue = localPlayer:GetAttribute(key)
+        if mobValue ~= nil and localValue ~= nil and tostring(mobValue) == tostring(localValue) then
+            return true
+        end
+    end
+    local owner = getMobOwner(model)
+    if not owner then return false end
+    local ownerLower = string.lower(owner)
+    if ownerLower == string.lower(localPlayer.Name)
+        or ownerLower == string.lower(localPlayer.DisplayName)
+        or ownerLower == tostring(localPlayer.UserId) then
+        return true
+    end
+    for _, player in ipairs(Players:GetPlayers()) do
+        if (string.lower(player.Name) == ownerLower or tostring(player.UserId) == owner)
+            and player ~= localPlayer and isAlly(player) then
+            return true
+        end
+    end
+    return false
+end
+
+local function isLocalMountedOnMob(model)
+    local character = localPlayer.Character
+    if not character then return false end
+    local humanoid = character:FindFirstChildWhichIsA("Humanoid")
+    if humanoid then
+        local seat = humanoid.SeatPart
+        if seat and seat:IsDescendantOf(model) then return true end
+    end
+    -- Alguns sistemas de montaria guardam a referência no próprio personagem.
+    for _, child in ipairs(character:GetChildren()) do
+        if child:IsA("ObjectValue") and child.Value
+            and (child.Value == model or child.Value:IsDescendantOf(model)) then
+            local key = normalizeMobToken(child.Name)
+            if key:find("mount", 1, true) or key:find("dino", 1, true) or key:find("ride", 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 local mobLevelCache = {}
 local mobSleeperCache = setmetatable({}, {__mode = "k"})
 
@@ -629,10 +718,6 @@ local MOB_NAME_HINTS = {
     "enemy", "beast", "animal", "dinosaur", "carnotaurus",
     "brontosaurus", "stego", "ankylo", "spino", "parasaur"
 }
-
-local function normalizeMobToken(name)
-    return string.lower(tostring(name or "")):gsub("[^%w]", "")
-end
 
 local function isIgnoredMobPartName(name)
     -- Gate jamais deve ser tratado como criatura/entidade de ESP.
@@ -854,6 +939,9 @@ local function registerMob(model)
     if isPlayerCharacter(model) or mobHighlights[model] then
         return
     end
+    if isAlliedMob(model) and not config.MobShowAllies then
+        return
+    end
     if isSleeperModel(model) then
         removeMobESP(model)
         return
@@ -886,8 +974,9 @@ local function registerMob(model)
     highlight.Name = "MobESP"
     highlight.Adornee = model
     highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-    highlight.FillColor = config.MobESPColor
-    highlight.OutlineColor = PALETTE.blue2
+    local allied = isAlliedMob(model)
+    highlight.FillColor = allied and PALETTE.allyGreen or config.MobESPColor
+    highlight.OutlineColor = allied and PALETTE.allyGreen or config.MobESPColor
     highlight.FillTransparency = 0.58
     highlight.OutlineTransparency = 0
     highlight.Enabled = config.ESPEnabled and config.MobESPEnabled
@@ -908,7 +997,7 @@ local function registerMob(model)
     label.Size = UDim2.fromScale(1, 1)
     label.BackgroundTransparency = 1
     updateMobLabel(model, label)
-    label.TextColor3 = PALETTE.ally
+    label.TextColor3 = allied and PALETTE.allyGreen or config.MobESPColor
     label.TextStrokeColor3 = PALETTE.navy0
     label.TextStrokeTransparency = 0.1
     label.Font = Enum.Font.GothamBold
@@ -3652,6 +3741,32 @@ noclipButton.Size = UDim2.fromOffset(82, 28)
 mobButton.Position = UDim2.fromOffset(20, 100)
 mobButton.Size = UDim2.fromOffset(150, 34)
 mobButton.TextSize = 13
+
+-- Opção bool para exibir/ocultar dinos aliados (ativa por padrão).
+local mobAlliesButton = Instance.new("TextButton")
+mobAlliesButton.Name = "DinoAlliesToggle"
+mobAlliesButton.Position = UDim2.fromOffset(190, 100)
+mobAlliesButton.Size = UDim2.fromOffset(150, 34)
+mobAlliesButton.BackgroundColor3 = PALETTE.blue1
+mobAlliesButton.BorderSizePixel = 0
+mobAlliesButton.Font = Enum.Font.GothamBold
+mobAlliesButton.TextSize = 12
+mobAlliesButton.TextColor3 = Color3.new(1, 1, 1)
+mobAlliesButton.Parent = dinoPage
+local mobAlliesCorner = Instance.new("UICorner")
+mobAlliesCorner.CornerRadius = UDim.new(0, 6)
+mobAlliesCorner.Parent = mobAlliesButton
+local function refreshMobAlliesButton()
+    mobAlliesButton.Text = config.MobShowAllies and "ALIADOS: ON" or "ALIADOS: OFF"
+    mobAlliesButton.BackgroundColor3 = config.MobShowAllies and PALETTE.blue1 or PALETTE.navy1
+end
+mobAlliesButton.MouseButton1Click:Connect(function()
+    config.MobShowAllies = not config.MobShowAllies
+    refreshMobAlliesButton()
+    if config.MobShowAllies then queueExistingMobs() end
+    updateESP()
+end)
+refreshMobAlliesButton()
 levelLabel.Position = UDim2.fromOffset(20, 158)
 levelLabel.Size = UDim2.fromOffset(220, 22)
 levelBox.Position = UDim2.fromOffset(250, 154)
@@ -3659,7 +3774,71 @@ levelBox.Size = UDim2.fromOffset(90, 30)
 dinoNameLabel.Position = UDim2.fromOffset(20, 210)
 dinoNameLabel.Size = UDim2.fromOffset(220, 22)
 dinoNameBox.Position = UDim2.fromOffset(20, 242)
-dinoNameBox.Size = UDim2.fromOffset(210, 32)
+dinoNameBox.Size = UDim2.fromOffset(145, 32)
+
+-- Sugestão discreta de espécie: clicar completa o texto digitado.
+local dinoSuggestion = Instance.new("TextButton")
+dinoSuggestion.Name = "DinoFilterSuggestion"
+dinoSuggestion.Position = UDim2.fromOffset(170, 242)
+dinoSuggestion.Size = UDim2.fromOffset(68, 32)
+dinoSuggestion.BackgroundTransparency = 1
+dinoSuggestion.BorderSizePixel = 0
+dinoSuggestion.Font = Enum.Font.Gotham
+dinoSuggestion.TextSize = 11
+dinoSuggestion.TextColor3 = PALETTE.violet4
+dinoSuggestion.TextXAlignment = Enum.TextXAlignment.Left
+dinoSuggestion.Text = ""
+dinoSuggestion.Visible = false
+dinoSuggestion.Parent = dinoPage
+
+local function findDinoSuggestion(query)
+    local normalized = normalizeMobToken(query)
+    if #normalized < 2 then return nil end
+    local names = {"Moschops", "Raptor", "T-Rex", "Triceratops", "Stegosaurus",
+        "Brontosaurus", "Pteranodon", "Carnotaurus", "Ankylosaurus", "Spinosaurus", "Parasaur"}
+    for _, name in ipairs(names) do
+        local token = normalizeMobToken(name)
+        if token:sub(1, #normalized) == normalized and token ~= normalized then
+            return name
+        end
+    end
+    -- Também sugere nomes de modelos encontrados no mapa.
+    for model in pairs(mobHighlights) do
+        if model.Parent then
+            local name = getCleanMobName(model.Name)
+            local token = normalizeMobToken(name)
+            if token:sub(1, #normalized) == normalized and token ~= normalized then
+                return name
+            end
+        end
+    end
+    return nil
+end
+
+dinoNameBox:GetPropertyChangedSignal("Text"):Connect(function()
+    local suggestion = findDinoSuggestion(dinoNameBox.Text)
+    if suggestion and dinoNameBox:IsFocused() then
+        dinoSuggestion.Text = suggestion
+        dinoSuggestion.Visible = true
+    else
+        dinoSuggestion.Visible = false
+    end
+end)
+
+dinoSuggestion.MouseButton1Click:Connect(function()
+    local suggestion = findDinoSuggestion(dinoNameBox.Text)
+    if suggestion then
+        dinoNameBox.Text = suggestion
+        config.MobNameFilter = suggestion
+        dinoSuggestion.Visible = false
+        updateESP()
+    end
+end)
+
+dinoNameBox.FocusLost:Connect(function()
+    dinoSuggestion.Visible = false
+end)
+
 dinoSelectButton.Position = UDim2.fromOffset(240, 242)
 dinoSelectButton.Size = UDim2.fromOffset(100, 32)
 dinoOptionsFrame.Position = UDim2.fromOffset(240, 278)
@@ -3780,7 +3959,10 @@ updateESP = function()
             local passesLevel = config.MobMinLevel <= 0
                 or (numericLevel ~= nil and numericLevel >= config.MobMinLevel)
             local passesName = mobMatchesNameFilter(model)
+            local allied = isAlliedMob(model)
+            local mounted = isLocalMountedOnMob(model)
             local shouldShow = config.ESPEnabled and config.MobESPEnabled and passesLevel and passesName
+                and not mounted and (config.MobShowAllies or not allied)
             highlight.Enabled = shouldShow
             local mobBar = mobHealthBars[model]
             if not mobBar then
@@ -3799,13 +3981,16 @@ updateESP = function()
                 local ratio = mobBar:GetAttribute("HealthRatio") or 0
                 mobBar.Enabled = shouldShow and ratio > 0
             end
-            highlight.FillColor = config.MobESPColor
-            highlight.OutlineColor = PALETTE.blue2
+            highlight.FillColor = allied and PALETTE.allyGreen or config.MobESPColor
+            highlight.OutlineColor = allied and PALETTE.allyGreen or config.MobESPColor
             local tag = mobNameTags[model]
             if tag then
                 tag.Enabled = shouldShow and config.NameESPEnabled
                 local label = tag:FindFirstChildWhichIsA("TextLabel")
-                if label then updateMobLabel(model, label) end
+                if label then
+                    updateMobLabel(model, label)
+                    label.TextColor3 = allied and PALETTE.allyGreen or config.MobESPColor
+                end
             end
         end
     end
@@ -3837,10 +4022,18 @@ updateESP = function()
 		highlight.OutlineTransparency =
 			config.OutlineTransparency
 
-		if isAlly(player) then
-			highlight.FillColor = config.AllyColor
-			highlight.OutlineColor = config.AllyColor
-		elseif isPlayerVisible(player) then
+        local playerNameTag = nameTags[player]
+        if playerNameTag then
+            local nameLabel = playerNameTag:FindFirstChildWhichIsA("TextLabel")
+            if nameLabel then
+                nameLabel.TextColor3 = isAlly(player) and PALETTE.allyGreen or Color3.fromRGB(255, 255, 255)
+            end
+        end
+
+        if isAlly(player) then
+            highlight.FillColor = PALETTE.allyGreen
+            highlight.OutlineColor = PALETTE.allyGreen
+        elseif isPlayerVisible(player) then
 			highlight.FillColor = visibleColor
 			highlight.OutlineColor = visibleColor
 		else
