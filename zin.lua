@@ -419,9 +419,10 @@ local function createVerticalHealthBar(model, targetTable, adornee)
     return refresh
 end
 
--- Barra de torpor dos dinossauros: usa os atributos confirmados pelo diagnóstico.
--- Torpor/MaxTorpor são lidos diretamente do Model, sem varreduras recursivas.
-local function createVerticalTorporBar(model, adornee)
+-- Barra horizontal de torpor: fica na base do ESP do dino.
+-- A visibilidade é controlada por updateESP: só aparece quando a mira/câmera
+-- está apontada para a criatura e ela está dentro do alcance configurado.
+local function createHorizontalTorporBar(model, adornee)
     if mobTorporBars[model] then
         mobTorporBars[model]:Destroy()
         mobTorporBars[model] = nil
@@ -435,28 +436,28 @@ local function createVerticalTorporBar(model, adornee)
         return nil
     end
 
-    local height = 4.5
+    local extents = Vector3.new(4.5, 4.5, 4.5)
     pcall(function()
-        height = model:GetExtentsSize().Y
+        extents = model:GetExtentsSize()
     end)
-    local pixelHeight = math.clamp(math.floor(height * 24), 80, 170)
 
+    -- A barra acompanha a largura do dinossauro e fica abaixo do centro do corpo.
+    local pixelWidth = math.clamp(math.floor(math.max(extents.X, extents.Z) * 24), 100, 260)
     local billboard = Instance.new("BillboardGui")
-    billboard.Name = "VerticalTorporESP"
+    billboard.Name = "HorizontalTorporESP"
     billboard.Adornee = adornee
-    billboard.Size = UDim2.fromOffset(6, pixelHeight)
-    -- Fica imediatamente ao lado da barra de vida, que usa X = -1.35.
-    billboard.StudsOffset = Vector3.new(-0.98, 0, 0)
+    billboard.Size = UDim2.fromOffset(pixelWidth, 7)
+    billboard.StudsOffset = Vector3.new(0, -(extents.Y * 0.5) - 0.35, 0)
     billboard.AlwaysOnTop = true
     billboard.MaxDistance = 2500
-    billboard.Enabled = config.ESPEnabled and config.MobESPEnabled
+    billboard.Enabled = false
     billboard.Parent = playerGui
 
     local background = Instance.new("Frame")
     background.Name = "Background"
     background.Size = UDim2.fromScale(1, 1)
     background.BackgroundColor3 = Color3.fromRGB(17, 14, 27)
-    background.BackgroundTransparency = 0.18
+    background.BackgroundTransparency = 0.12
     background.BorderSizePixel = 1
     background.BorderColor3 = Color3.fromRGB(0, 0, 0)
     background.ClipsDescendants = true
@@ -464,9 +465,7 @@ local function createVerticalTorporBar(model, adornee)
 
     local fill = Instance.new("Frame")
     fill.Name = "Fill"
-    fill.AnchorPoint = Vector2.new(0, 1)
-    fill.Position = UDim2.fromScale(0, 1)
-    fill.Size = UDim2.fromScale(1, 0)
+    fill.Size = UDim2.fromScale(0, 1)
     fill.BorderSizePixel = 0
     fill.BackgroundColor3 = Color3.fromRGB(177, 105, 255)
     fill.Parent = background
@@ -483,19 +482,46 @@ local function createVerticalTorporBar(model, adornee)
         end
 
         local ratio = math.clamp(torpor / maxTorpor, 0, 1)
-        local currentCamera = workspace.CurrentCamera
-        if currentCamera and adornee and adornee.Parent then
-            local distance = (currentCamera.CFrame.Position - adornee.Position).Magnitude
-            local distanceScale = math.clamp(28 / math.max(distance, 1), 0.25, 1)
-            billboard.Size = UDim2.fromOffset(6 * distanceScale, pixelHeight * distanceScale)
-        end
         billboard:SetAttribute("TorporRatio", ratio)
-        fill.Size = UDim2.fromScale(1, ratio)
-        billboard.Enabled = config.ESPEnabled and config.MobESPEnabled
+        fill.Size = UDim2.fromScale(ratio, 1)
     end
 
     refresh()
     return refresh
+end
+
+-- Confirma o alvo pelo raio que sai do centro da tela. Isso evita mostrar
+-- torpor apenas porque existe um dino próximo, fora da direção do olhar.
+local TORPOR_LOOK_DISTANCE = 80
+local function getLookedAtMob()
+    local currentCamera = workspace.CurrentCamera
+    if not currentCamera then return nil end
+
+    local viewport = currentCamera.ViewportSize
+    local ray = currentCamera:ViewportPointToRay(viewport.X * 0.5, viewport.Y * 0.5)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.IgnoreWater = true
+    params.FilterDescendantsInstances = localPlayer.Character and {localPlayer.Character} or {}
+
+    local result = workspace:Raycast(ray.Origin, ray.Direction * TORPOR_LOOK_DISTANCE, params)
+    if not result then return nil end
+
+    local current = result.Instance
+    while current and current ~= workspace do
+        if current:IsA("Model") and mobTorporBars[current] then
+            local adornee = mobTorporBars[current].Adornee
+            if adornee and adornee.Parent then
+                local distance = (currentCamera.CFrame.Position - adornee.Position).Magnitude
+                if distance <= TORPOR_LOOK_DISTANCE then
+                    return current
+                end
+            end
+            return nil
+        end
+        current = current.Parent
+    end
+    return nil
 end
 
 local playerHealthRefresh = {}
@@ -1166,7 +1192,7 @@ local function registerMob(model)
         or adornee
     -- Todos os dinos recebem barra de vida; não há filtro de sleeper.
     mobHealthRefresh[model] = createVerticalHealthBar(model, mobHealthBars, healthAdornee)
-    mobTorporRefresh[model] = createVerticalTorporBar(model, healthAdornee)
+    mobTorporRefresh[model] = createHorizontalTorporBar(model, healthAdornee)
 
     model.AncestryChanged:Connect(function(_, parent)
         if not parent then removeMobESP(model) end
@@ -4121,6 +4147,9 @@ updateESP = function()
 	local hiddenColor =
 		getHiddenColor()
 
+    -- Um único raycast por ciclo do ESP, não um raycast para cada criatura.
+    local lookedAtMob = getLookedAtMob()
+
 	for model, highlight in pairs(mobHighlights) do
         if not model.Parent or not highlight.Parent then
             removeMobESP(model)
@@ -4151,7 +4180,7 @@ updateESP = function()
             if not mobTorporBars[model] and shouldShow then
                 local torporAdornee = model:FindFirstChild("HumanoidRootPart", true)
                     or model.PrimaryPart or getMobAdornee(model)
-                mobTorporRefresh[model] = createVerticalTorporBar(model, torporAdornee)
+                mobTorporRefresh[model] = createHorizontalTorporBar(model, torporAdornee)
             end
             local refreshMobTorpor = mobTorporRefresh[model]
             local torporBar = mobTorporBars[model]
@@ -4161,7 +4190,11 @@ updateESP = function()
                 mobTorporLastRefresh[model] = now
             end
             if torporBar then
-                torporBar.Enabled = shouldShow and torporBar.Parent ~= nil
+                -- A barra só aparece para o dino diretamente sob o centro da mira,
+                -- dentro de TORPOR_LOOK_DISTANCE. Todos os demais ficam ocultos.
+                torporBar.Enabled = shouldShow
+                    and torporBar.Parent ~= nil
+                    and lookedAtMob == model
             end
             local refreshMobHealth = mobHealthRefresh[model]
             local lastHealthRefresh = mobHealthLastRefresh[model] or 0
